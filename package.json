@@ -12,6 +12,7 @@
     "dev": "pnpm --parallel --filter @weather/api --filter @weather/web dev",
     "dev:api": "pnpm --filter @weather/api dev",
     "dev:web": "pnpm --filter @weather/web dev",
+    "start": "pnpm --filter @weather/api start",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",

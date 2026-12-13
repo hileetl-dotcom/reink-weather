@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
+import { serveStatic } from '@hono/node-server/serve-static';
 import {
   ScheduleLocationResolver,
   SynthesisEngine,
@@ -71,6 +74,50 @@ export interface CreateAppOptions {
   kindle?: Omit<KindleControllerOptions, 'db' | 'forecastService' | 'now'> & {
     enableScheduler?: boolean;
   };
+  /**
+   * 可選：前端建置靜態檔目錄（例如 `apps/web/dist`）。
+   * 指定且目錄內存在 `index.html` 時，由同一服務提供 Web 管理後台與 SPA fallback；
+   * 未指定時僅提供 `/api/*` 端點。
+   */
+  webDistDir?: string;
+}
+
+function isApiPath(path: string): boolean {
+  return path === '/api' || path.startsWith('/api/');
+}
+
+function hasFileExtension(path: string): boolean {
+  const lastSegment = path.slice(path.lastIndexOf('/') + 1);
+  return lastSegment.includes('.');
+}
+
+/**
+ * 解析前端建置靜態檔目錄（支援 `WEB_DIST_DIR` 環境變數覆寫或停用）。
+ * - 未設定環境變數時自動檢查預設目錄（`apps/web/dist`）是否存在 `index.html`
+ * - 設為 `false` / `0` / `disabled` / `none` 時停用靜態托管（僅提供純 API）
+ */
+export function resolveWebDistDir(options: {
+  envValue?: string;
+  defaultDir: string;
+  cwd?: string;
+}): string | undefined {
+  const raw = options.envValue?.trim();
+  if (raw !== undefined && raw !== '') {
+    const normalized = raw.toLowerCase();
+    if (
+      normalized === 'false' ||
+      normalized === '0' ||
+      normalized === 'disabled' ||
+      normalized === 'none'
+    ) {
+      return undefined;
+    }
+    const candidate = resolve(options.cwd ?? process.cwd(), raw);
+    return existsSync(join(candidate, 'index.html')) ? candidate : undefined;
+  }
+
+  const fallback = resolve(options.defaultDir);
+  return existsSync(join(fallback, 'index.html')) ? fallback : undefined;
 }
 
 function resolveLocationInput(input: {
@@ -638,6 +685,55 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     const result = kindleController.recordPullReport(body);
     return c.json(result);
   });
+
+  const resolvedWebDistDir = options.webDistDir ? resolve(options.webDistDir) : undefined;
+  if (resolvedWebDistDir && existsSync(join(resolvedWebDistDir, 'index.html'))) {
+    const staticRoot = relative(process.cwd(), resolvedWebDistDir) || '.';
+    const serveAsset = serveStatic({ root: staticRoot });
+    const serveSpaIndex = serveStatic({ root: staticRoot, path: 'index.html' });
+
+    app.use('*', async (c, next) => {
+      if ((c.req.method !== 'GET' && c.req.method !== 'HEAD') || isApiPath(c.req.path)) {
+        return next();
+      }
+      let fellThrough = false;
+      const response = await serveAsset(c, async () => {
+        fellThrough = true;
+        return next();
+      });
+      if (!fellThrough && response instanceof Response) {
+        if (c.req.path.startsWith('/assets/')) {
+          response.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+        } else if (
+          c.req.path === '/' ||
+          c.req.path === '/index.html' ||
+          c.req.path.endsWith('/index.html')
+        ) {
+          response.headers.set('Cache-Control', 'no-cache');
+        }
+      }
+      return response;
+    });
+
+    app.use('*', async (c, next) => {
+      if (
+        (c.req.method !== 'GET' && c.req.method !== 'HEAD') ||
+        isApiPath(c.req.path) ||
+        hasFileExtension(c.req.path)
+      ) {
+        return next();
+      }
+      let fellThrough = false;
+      const response = await serveSpaIndex(c, async () => {
+        fellThrough = true;
+        return next();
+      });
+      if (!fellThrough && response instanceof Response) {
+        response.headers.set('Cache-Control', 'no-cache');
+      }
+      return response;
+    });
+  }
 
   app.notFound((c) => {
     return c.json(

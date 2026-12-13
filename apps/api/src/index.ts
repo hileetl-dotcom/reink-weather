@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { CwaProvider, OpenMeteoProvider } from '@weather/core';
-import { createApp } from './app.js';
+import { createApp, resolveWebDistDir } from './app.js';
 import { createSynthesisEngineFromConfig, loadWeatherAppConfig } from './config.js';
 import { createWeatherDatabase } from './db/index.js';
 import { DatabaseMaintenanceService } from './services/database-maintenance.js';
@@ -79,12 +79,19 @@ const maintenanceService = new DatabaseMaintenanceService({
 });
 maintenanceService.start();
 
+const currentDir = dirname(fileURLToPath(import.meta.url));
+const webDistDir = resolveWebDistDir({
+  envValue: process.env.WEB_DIST_DIR,
+  defaultDir: resolve(currentDir, '../../web/dist'),
+});
+
 const app = createApp({
   db,
   providers,
   synthesisEngine,
   corsOrigin: parseCorsOrigin(process.env.CORS_ORIGIN),
   kindleController,
+  webDistDir,
 });
 
 const server = serve(
@@ -100,8 +107,9 @@ const server = serve(
       appConfig.maintenance.scheduleEventRetentionDays > 0
         ? `${appConfig.maintenance.scheduleEventRetentionDays}d`
         : 'disabled';
+    const webHint = webDistDir ? `enabled (${webDistDir})` : 'disabled';
     console.log(
-      `[@weather/api] listening on http://localhost:${info.port} (bind: ${hostname}${lanHint}, db: ${db.path}, manual event retention: ${retentionHint})`,
+      `[@weather/api] listening on http://localhost:${info.port} (bind: ${hostname}${lanHint}, db: ${db.path}, web: ${webHint}, manual event retention: ${retentionHint})`,
     );
   },
 );
