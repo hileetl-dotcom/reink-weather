@@ -14,6 +14,9 @@ import {
   type SmartDayFocusConfig,
 } from '@weather/core';
 
+export const DEFAULT_SCHEDULE_EVENT_RETENTION_DAYS = 7;
+export const MAX_SCHEDULE_EVENT_RETENTION_DAYS = 3650;
+
 export interface WeatherAppConfig {
   cwaTownshipMode: CwaTownshipForecastMode;
   openMeteo: {
@@ -26,6 +29,31 @@ export interface WeatherAppConfig {
     advisoryThresholds: Partial<AdvisoryThresholds>;
     smartDayFocus: Required<SmartDayFocusConfig>;
   };
+  maintenance: {
+    /** 手動自訂行程結束後保留天數（0 代表停用自動回收） */
+    scheduleEventRetentionDays: number;
+  };
+}
+
+function parseOptionalInt(
+  raw: string | undefined,
+  fallback: number,
+  options: { min?: number; max?: number } = {},
+): number {
+  if (raw === undefined || raw.trim() === '') {
+    return fallback;
+  }
+  const parsed = Number(raw.trim());
+  if (!Number.isInteger(parsed)) {
+    return fallback;
+  }
+  if (options.min !== undefined && parsed < options.min) {
+    return fallback;
+  }
+  if (options.max !== undefined && parsed > options.max) {
+    return fallback;
+  }
+  return parsed;
 }
 
 function parseOptionalNumber(
@@ -149,6 +177,12 @@ export function loadWeatherAppConfig(
     effectiveRainMinMm: openMeteoDrizzleMaxMm,
   };
 
+  const scheduleEventRetentionDays = parseOptionalInt(
+    env.SCHEDULE_EVENT_RETENTION_DAYS,
+    DEFAULT_SCHEDULE_EVENT_RETENTION_DAYS,
+    { min: 0, max: MAX_SCHEDULE_EVENT_RETENTION_DAYS },
+  );
+
   return {
     cwaTownshipMode,
     openMeteo: {
@@ -163,6 +197,9 @@ export function loadWeatherAppConfig(
         switchToTomorrowHour,
         overnightEndHour,
       },
+    },
+    maintenance: {
+      scheduleEventRetentionDays,
     },
   };
 }

@@ -234,6 +234,47 @@ describe('ScheduleEventRepository', () => {
     expect(db.scheduleEvents.delete('evt-manual-1')).toBe(true);
     expect(db.scheduleEvents.getById('evt-manual-1')).toBeUndefined();
   });
+
+  it('supports read-first hasExpiredBefore and source-scoped purgeExpiredBefore', () => {
+    db = createWeatherDatabase({ path: ':memory:', now: () => currentTime });
+
+    db.scheduleEvents.create({
+      id: 'evt-manual-old',
+      title: '十天前手動行程',
+      startTime: '2026-12-01T09:00:00+08:00',
+      endTime: '2026-12-01T10:00:00+08:00',
+      source: 'manual',
+    });
+    db.scheduleEvents.create({
+      id: 'evt-manual-recent',
+      title: '三天前手動行程',
+      startTime: '2026-12-08T09:00:00+08:00',
+      endTime: '2026-12-08T10:00:00+08:00',
+      source: 'manual',
+    });
+    db.scheduleEvents.create({
+      id: 'evt-gcal-old',
+      title: '十天前日曆行程',
+      startTime: '2026-12-01T09:00:00+08:00',
+      endTime: '2026-12-01T10:00:00+08:00',
+      source: 'google_calendar',
+      externalEventId: 'gcal-old-1',
+    });
+
+    const cutoff = new Date('2026-12-04T10:00:00+08:00');
+    expect(db.scheduleEvents.hasExpiredBefore(cutoff, { source: 'manual' })).toBe(true);
+    expect(db.scheduleEvents.purgeExpiredBefore(cutoff, { source: 'manual' })).toBe(1);
+
+    // Second call finds nothing expired -> read-first returns 0
+    expect(db.scheduleEvents.hasExpiredBefore(cutoff, { source: 'manual' })).toBe(false);
+    expect(db.scheduleEvents.purgeExpiredBefore(cutoff, { source: 'manual' })).toBe(0);
+
+    // Recent manual event and old google_calendar event remain untouched
+    expect(db.scheduleEvents.getById('evt-manual-old')).toBeUndefined();
+    expect(db.scheduleEvents.getById('evt-manual-recent')).toBeDefined();
+    expect(db.scheduleEvents.getById('evt-gcal-old')).toBeDefined();
+    expect(db.scheduleEvents.hasExpiredBefore(cutoff, { source: 'google_calendar' })).toBe(true);
+  });
 });
 
 describe('ForecastCacheRepository', () => {
@@ -283,8 +324,11 @@ describe('ForecastCacheRepository', () => {
     // Second key is still valid
     expect(db.forecastCache.getValid(khKey)).toBeDefined();
 
-    // purgeExpired deletes only the expired entry
+    // purgeExpired deletes only the expired entry, and second call is a read-first no-op
+    expect(db.forecastCache.hasExpired()).toBe(true);
     expect(db.forecastCache.purgeExpired()).toBe(1);
+    expect(db.forecastCache.hasExpired()).toBe(false);
+    expect(db.forecastCache.purgeExpired()).toBe(0);
     expect(db.forecastCache.get(key)).toBeUndefined();
     expect(db.forecastCache.getValid(khKey)).toBeDefined();
 

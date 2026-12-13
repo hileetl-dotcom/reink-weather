@@ -6,6 +6,7 @@ import { CwaProvider, OpenMeteoProvider } from '@weather/core';
 import { createApp } from './app.js';
 import { createSynthesisEngineFromConfig, loadWeatherAppConfig } from './config.js';
 import { createWeatherDatabase } from './db/index.js';
+import { DatabaseMaintenanceService } from './services/database-maintenance.js';
 import { ForecastService } from './services/forecast-service.js';
 import { KindleController } from './services/kindle-controller.js';
 import { discoverSuggestedServerUrls } from './services/kindle-pull-schedule.js';
@@ -72,6 +73,11 @@ const forecastService = new ForecastService({
 });
 const kindleController = new KindleController({ db, forecastService });
 kindleController.startScheduler();
+const maintenanceService = new DatabaseMaintenanceService({
+  db,
+  scheduleEventRetentionDays: appConfig.maintenance.scheduleEventRetentionDays,
+});
+maintenanceService.start();
 
 const app = createApp({
   db,
@@ -90,14 +96,19 @@ const server = serve(
   (info) => {
     const lanUrls = discoverSuggestedServerUrls(info.port);
     const lanHint = lanUrls.length > 0 ? ` | LAN: ${lanUrls.join(', ')}` : '';
+    const retentionHint =
+      appConfig.maintenance.scheduleEventRetentionDays > 0
+        ? `${appConfig.maintenance.scheduleEventRetentionDays}d`
+        : 'disabled';
     console.log(
-      `[@weather/api] listening on http://localhost:${info.port} (bind: ${hostname}${lanHint}, db: ${db.path})`,
+      `[@weather/api] listening on http://localhost:${info.port} (bind: ${hostname}${lanHint}, db: ${db.path}, manual event retention: ${retentionHint})`,
     );
   },
 );
 
 function shutdown(signal: string): void {
   console.log(`[@weather/api] received ${signal}, shutting down...`);
+  maintenanceService.stop();
   kindleController.stopScheduler();
   server.close(() => {
     db.close();

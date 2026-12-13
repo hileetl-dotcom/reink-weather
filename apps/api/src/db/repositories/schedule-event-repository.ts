@@ -302,4 +302,61 @@ export class ScheduleEventRepository {
     const result = this.db.prepare('DELETE FROM schedule_events WHERE id = ?').run(id);
     return Number(result.changes) > 0;
   }
+
+  /** 檢查是否存在結束時間小於等於 cutoff 的過期行程（純讀取，不觸發磁碟寫入或寫鎖） */
+  hasExpiredBefore(cutoff: Date | number, options: { source?: EventSource } = {}): boolean {
+    const { cutoffMs, source } = normalizePurgeArgs(cutoff, options.source);
+    const sql =
+      source !== undefined
+        ? 'SELECT 1 FROM schedule_events WHERE end_time_ms <= ? AND source = ? LIMIT 1'
+        : 'SELECT 1 FROM schedule_events WHERE end_time_ms <= ? LIMIT 1';
+    const row =
+      source !== undefined
+        ? this.db.prepare(sql).get(cutoffMs, source)
+        : this.db.prepare(sql).get(cutoffMs);
+    return row !== undefined;
+  }
+
+  /**
+   * 回收結束時間小於等於 cutoff 的過期行程，回傳實際刪除筆數。
+   * 採先查再刪策略：無過期資料時直接回傳 0，避免不必要的 SQLite 寫入與寫鎖。
+   */
+  purgeExpiredBefore(cutoff: Date | number, options: { source?: EventSource } = {}): number {
+    const { cutoffMs, source } = normalizePurgeArgs(cutoff, options.source);
+    if (!this.hasExpiredBefore(cutoffMs, { source })) {
+      return 0;
+    }
+
+    const sql =
+      source !== undefined
+        ? 'DELETE FROM schedule_events WHERE end_time_ms <= ? AND source = ?'
+        : 'DELETE FROM schedule_events WHERE end_time_ms <= ?';
+    const result =
+      source !== undefined
+        ? this.db.prepare(sql).run(cutoffMs, source)
+        : this.db.prepare(sql).run(cutoffMs);
+
+    return Number(result.changes);
+  }
+}
+
+function normalizePurgeArgs(
+  cutoff: Date | number,
+  rawSource?: EventSource,
+): { cutoffMs: number; source?: EventSource } {
+  const cutoffMs = cutoff instanceof Date ? cutoff.getTime() : cutoff;
+  if (!Number.isFinite(cutoffMs)) {
+    throw new DatabaseError('INVALID_INPUT', 'Cutoff timestamp must be a valid finite Date or ms');
+  }
+
+  let source: EventSource | undefined;
+  if (rawSource !== undefined) {
+    const parsedSource = EventSourceSchema.safeParse(rawSource);
+    if (!parsedSource.success) {
+      throw new DatabaseError('INVALID_INPUT', `Invalid event source: "${String(rawSource)}"`);
+    }
+    source = parsedSource.data;
+  }
+
+  return { cutoffMs, source };
 }

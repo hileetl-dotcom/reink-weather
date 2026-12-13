@@ -163,12 +163,28 @@ export class ForecastCacheRepository {
     return Number(result.changes) > 0;
   }
 
-  /** 清除截至指定時間點已過期的快取紀錄，回傳刪除筆數 */
-  purgeExpired(asOf?: Date): number {
+  /** 檢查是否存在截至指定時間點已過期的快取紀錄（純讀取，不觸發磁碟寫入或寫鎖） */
+  hasExpired(asOf?: Date): boolean {
     const referenceMs = (asOf ?? this.now()).getTime();
+    const row = this.db
+      .prepare('SELECT 1 FROM forecast_cache WHERE expires_at_ms <= ? LIMIT 1')
+      .get(referenceMs);
+    return row !== undefined;
+  }
+
+  /**
+   * 清除截至指定時間點已過期的快取紀錄，回傳刪除筆數。
+   * 採先查再刪策略：無過期資料時不執行寫入操作。
+   */
+  purgeExpired(asOf?: Date): number {
+    const referenceDate = asOf ?? this.now();
+    if (!this.hasExpired(referenceDate)) {
+      return 0;
+    }
+
     const result = this.db
       .prepare('DELETE FROM forecast_cache WHERE expires_at_ms <= ?')
-      .run(referenceMs);
+      .run(referenceDate.getTime());
 
     return Number(result.changes);
   }

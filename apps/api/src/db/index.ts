@@ -18,6 +18,7 @@ export {
 } from './repositories/kindle-settings-repository.js';
 export { ProviderConfigRepository } from './repositories/provider-config-repository.js';
 export { ScheduleEventRepository } from './repositories/schedule-event-repository.js';
+export { runInTransaction } from './transaction.js';
 export {
   DatabaseError,
   type CreateDefaultLocationInput,

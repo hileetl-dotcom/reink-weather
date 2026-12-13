@@ -777,6 +777,9 @@ describe('@weather/api - REST API integration (offline)', () => {
       switchToTomorrowHour: 21,
       overnightEndHour: 6,
     });
+    expect(defaults.maintenance).toEqual({
+      scheduleEventRetentionDays: 7,
+    });
 
     const custom = loadWeatherAppConfig({
       CWA_TOWNSHIP_MODE: '3d+7d',
@@ -792,6 +795,7 @@ describe('@weather/api - REST API integration (offline)', () => {
       SYNTHESIS_CORROBORATOR_UMBRELLA_POP: '45',
       SYNTHESIS_TOMORROW_SWITCH_HOUR: '20',
       SYNTHESIS_OVERNIGHT_END_HOUR: '7',
+      SCHEDULE_EVENT_RETENTION_DAYS: '14',
     });
     expect(custom.cwaTownshipMode).toBe('3d+7d');
     expect(custom.openMeteo).toEqual({ model: 'ecmwf_ifs025', drizzleMaxMm: 0.5 });
@@ -802,6 +806,12 @@ describe('@weather/api - REST API integration (offline)', () => {
       switchToTomorrowHour: 20,
       overnightEndHour: 7,
     });
+    expect(custom.maintenance.scheduleEventRetentionDays).toBe(14);
+
+    const disabledRetention = loadWeatherAppConfig({
+      SCHEDULE_EVENT_RETENTION_DAYS: '0',
+    });
+    expect(disabledRetention.maintenance.scheduleEventRetentionDays).toBe(0);
 
     const invalidFallback = loadWeatherAppConfig({
       OPEN_METEO_DRIZZLE_MAX_MM: '-5',
@@ -811,6 +821,7 @@ describe('@weather/api - REST API integration (offline)', () => {
       SYNTHESIS_CORROBORATOR_UMBRELLA_POP: 'NaN',
       SYNTHESIS_TOMORROW_SWITCH_HOUR: '99',
       SYNTHESIS_OVERNIGHT_END_HOUR: '-1',
+      SCHEDULE_EVENT_RETENTION_DAYS: '3.5',
     });
     expect(invalidFallback.openMeteo.drizzleMaxMm).toBe(0.3);
     expect(invalidFallback.synthesis.primaryProviderId).toBeNull();
@@ -821,6 +832,15 @@ describe('@weather/api - REST API integration (offline)', () => {
       switchToTomorrowHour: 21,
       overnightEndHour: 6,
     });
+    expect(invalidFallback.maintenance.scheduleEventRetentionDays).toBe(7);
+    expect(
+      loadWeatherAppConfig({ SCHEDULE_EVENT_RETENTION_DAYS: '-2' }).maintenance
+        .scheduleEventRetentionDays,
+    ).toBe(7);
+    expect(
+      loadWeatherAppConfig({ SCHEDULE_EVENT_RETENTION_DAYS: 'abc' }).maintenance
+        .scheduleEventRetentionDays,
+    ).toBe(7);
   });
 
   it('supports dual-provider A+B corroboration fusion and single-provider disable fallback via /api/providers', async () => {

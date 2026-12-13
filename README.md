@@ -22,7 +22,7 @@
   - **USB SSH Push / Kiosk 模式**：透過 CLI 或 Web 後台一鍵喚醒、推圖、調整前光與切換純顯示／恢復正常閱讀。
   - **超省電無線 RTC Pull 模式**：Kindle 拔除 USB 純電池運作，利用硬體 RTC 深度休眠定時喚醒拉圖、夜間長休眠，並具備後台遠端停止（`X-Kindle-Pull-Action: stop`）與多重本機斷網逃生門（USB 重插、`STOP` 旗標檔、連續失敗上限、短週期測試輪次）。
 - **API-first 與 MUI 管理後台**
-  - 輕量 Hono REST API + Node.js 原生 `node:sqlite`（零原生 C++ 編譯依賴）。
+  - 輕量 Hono REST API + Node.js 原生 `node:sqlite`（零原生 C++ 編譯依賴），採 WAL 模式搭配每日低頻自動清理（手動自訂行程結束後預設保留 7 天，可透過 `.env` 調整天數或停用，並同步清理廢棄快取；無過期資料時零寫入且不自動 `VACUUM`），適合樹莓派等單板電腦長期運行。
   - React + MUI 管理後台：包含綜合預報檢視、預設地區管理、行程管理、氣象來源開關與權重設定、以及電子紙顯示器控制與即時所見即所得預覽。
 
 ---
@@ -116,7 +116,7 @@ pnpm kindle:restore
 | --- | --- | --- |
 | **氣象來源** | `CWA_API_KEY`、`CWA_TOWNSHIP_MODE`、`OPEN_METEO_MODEL`、`OPEN_METEO_DRIZZLE_MAX_MM` | CWA 授權碼與預報模式（`3d`/`7d`/`3d+7d`）、Open-Meteo 模型與毛毛雨過濾門檻 |
 | **融合與作息** | `SYNTHESIS_PRIMARY_PROVIDER`、`SYNTHESIS_CONFIDENCE_*`、`SYNTHESIS_TOMORROW_SWITCH_HOUR`、`SYNTHESIS_OVERNIGHT_END_HOUR` | 主錨點、分歧門檻與 `smart_day` 晚間切換／深夜排除時段 |
-| **服務與資料庫** | `HOST`、`PORT`、`CORS_ORIGIN`、`DATABASE_PATH`、`VITE_API_TARGET` | API 監聽位址、CORS、SQLite 路徑與前端開發代理 |
+| **服務與資料庫** | `HOST`、`PORT`、`CORS_ORIGIN`、`DATABASE_PATH`、`SCHEDULE_EVENT_RETENTION_DAYS`、`VITE_API_TARGET` | API 監聽位址、CORS、SQLite 路徑、手動自訂行程自動回收保留天數（預設 `7`，`0` 停用）與前端開發代理 |
 | **電子紙控制** | `KINDLE_CONTROL_ENABLED`、`KINDLE_ALLOWED_HOSTS`、`KINDLE_SSH_HOST`、`KINDLE_SSH_TIMEOUT_MS`、`KINDLE_FBINK_BIN`、`KINDLE_PULL_REMOTE_DIR`、`KINDLE_FONT_PATH` | SSH 白名單、開關、裝置路徑與自訂 CJK 字型檔路徑 |
 
 > **安全提醒**：若將 API 部署於非個人區域網路環境，請將 `KINDLE_CONTROL_ENABLED=false` 關閉遠端 SSH 控制端點，並限制 `CORS_ORIGIN`。
