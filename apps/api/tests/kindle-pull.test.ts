@@ -207,6 +207,16 @@ describe('Kindle wireless Pull mode (schedule, script, state machine, SVG footer
     expect(loop).toContain('x-next-refresh-seconds');
     expect(loop).toContain('usb_replug');
     expect(loop).toContain('stop_file');
+    // Wi-Fi readiness hardening (LOWER_UP + IPv4 + wlan0 route + wifid cmState)
+    expect(loop).toContain('is_wifi_ready()');
+    expect(loop).toContain('*LOWER_UP*');
+    expect(loop).toContain("ip route show 2>/dev/null | grep -q ' dev wlan0'");
+    expect(loop).toContain('lipc-get-prop com.lab126.wifid cmState');
+    // Fetch retry (initial + 2 retries = 3 attempts) with exponential backoff (2s, 4s)
+    expect(loop).toContain('MAX_FETCH_ATTEMPTS=3');
+    expect(loop).toContain('RETRY_DELAY=$((ATTEMPT * 2))');
+    expect(loop).toContain('ATTEMPT=$ATTEMPT/$MAX_FETCH_ATTEMPTS FAILED');
+    expect(loop).toContain('4[0-9][0-9]');
 
     const dir = mkdtempSync(join(tmpdir(), 'weather-kindle-sh-'));
     tempDirs.push(dir);

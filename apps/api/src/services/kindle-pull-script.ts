@@ -78,6 +78,7 @@ DEFAULT_INTERVAL_SECONDS=1800
 FRONTLIGHT=0
 MAX_CYCLES=0
 MAX_FAILURES=5
+MAX_FETCH_ATTEMPTS=3
 STOP_ON_USB_REPLUG=1
 FBINK_BIN="/var/local/kmc/kindlehf/bin/fbink"
 
@@ -194,29 +195,60 @@ clear_wakealarm() {
   echo 0 > /sys/class/rtc/rtc0/wakealarm 2>/dev/null || true
 }
 
+is_wifi_ready() {
+  LINK_INFO=$(ip -4 addr show wlan0 2>/dev/null)
+  case "$LINK_INFO" in
+    *LOWER_UP*) ;;
+    *) return 1 ;;
+  esac
+  WIP=$(printf '%s\\n' "$LINK_INFO" | awk '/inet / {print $2; exit}')
+  if [ -z "$WIP" ]; then
+    return 1
+  fi
+  if ! ip route show 2>/dev/null | grep -q ' dev wlan0'; then
+    return 1
+  fi
+  return 0
+}
+
 ensure_wifi_connected() {
   WT0=$(get_rtc_epoch)
+  NEED_SETTLE=0
   WEN=$(lipc-get-prop com.lab126.cmd wirelessEnable 2>/dev/null | tr -dc '0-9')
   if [ "$WEN" != "1" ]; then
     lipc-set-prop com.lab126.cmd wirelessEnable 1 2>/dev/null || true
+    NEED_SETTLE=1
+    # Brief pause so we do not catch a stale pre-sleep IP before wifid resets wlan0
+    sleep 1
   fi
 
   WI=0
-  WIP=""
+  WIFI_READY=0
   while [ "$WI" -lt 25 ]; do
-    WIP=$(ip -4 addr show wlan0 2>/dev/null | awk '/inet / {print $2; exit}')
-    if [ -n "$WIP" ]; then
-      break
+    if is_wifi_ready; then
+      CM_STATE=$(lipc-get-prop com.lab126.wifid cmState 2>/dev/null | tr -d '\\r\\n ')
+      if [ -z "$CM_STATE" ] || [ "$CM_STATE" = "CONNECTED" ] || [ "$WI" -ge 18 ]; then
+        WIFI_READY=1
+        break
+      fi
+    else
+      NEED_SETTLE=1
     fi
     sleep 1
     WI=$((WI + 1))
   done
+
+  if [ "$WIFI_READY" -eq 1 ] && [ "$NEED_SETTLE" -eq 1 ]; then
+    # Give ARP / AP forwarding a moment to settle right after Wi-Fi comes up
+    sleep 1
+  fi
+
   WT1=$(get_rtc_epoch)
   WIFI_RECONNECT_SEC=$((WT1 - WT0))
   if [ "$WIFI_RECONNECT_SEC" -lt 0 ] 2>/dev/null; then
     WIFI_RECONNECT_SEC=0
   fi
-  if [ -n "$WIP" ]; then
+  if [ "$WIFI_READY" -eq 1 ]; then
     return 0
   fi
   return 1
@@ -447,47 +479,89 @@ while :; do
   FETCH_OK=0
   LAST_ERR="no_server_urls"
   USED_URL=""
+  USED_ATTEMPT=1
   PULL_ACTION="continue"
   NEXT_SEC="$DEFAULT_INTERVAL_SECONDS"
   NEXT_WAKE=""
 
   for BASE_URL in $SERVER_URLS; do
-    rm -f "$HDR_FILE" "$PNG_FILE" 2>/dev/null || true
-    QUERY="mode=pull&cycle=$CYCLE&charging=$CHG&usb=$USB_NOW&wifiSec=$WIFI_RECONNECT_SEC"
-    if [ -n "$BATT" ]; then
-      QUERY="$QUERY&battery=$BATT"
-    fi
-    REQ_URL="$BASE_URL/api/render/kindle.png?$QUERY"
-
-    HTTP_CODE=$(curl -sS --connect-timeout 8 --max-time 25 \\
-      -D "$HDR_FILE" -o "$PNG_FILE" -w '%{http_code}' "$REQ_URL" 2>/tmp/weather-kiosk-curl.err)
-    CURL_RC=$?
-
-    if [ "$CURL_RC" -eq 0 ] && [ "$HTTP_CODE" = "200" ] && [ -s "$PNG_FILE" ]; then
-      FETCH_OK=1
-      USED_URL="$BASE_URL"
-      RAW_ACTION=$(awk -F':' 'tolower($1)=="x-kindle-pull-action" {print $2}' "$HDR_FILE" | tr -d '\\r\\n ' | tr 'A-Z' 'a-z')
-      if [ "$RAW_ACTION" = "stop" ] || [ "$RAW_ACTION" = "continue" ]; then
-        PULL_ACTION="$RAW_ACTION"
+    ATTEMPT=1
+    while [ "$ATTEMPT" -le "$MAX_FETCH_ATTEMPTS" ]; do
+      rm -f "$HDR_FILE" "$PNG_FILE" 2>/dev/null || true
+      QUERY="mode=pull&cycle=$CYCLE&charging=$CHG&usb=$USB_NOW&wifiSec=$WIFI_RECONNECT_SEC"
+      if [ -n "$BATT" ]; then
+        QUERY="$QUERY&battery=$BATT"
       fi
-      RAW_NEXT=$(awk -F':' 'tolower($1)=="x-next-refresh-seconds" {print $2}' "$HDR_FILE" | tr -dc '0-9')
-      if [ -n "$RAW_NEXT" ] && [ "$RAW_NEXT" -ge 15 ] 2>/dev/null && [ "$RAW_NEXT" -le 86400 ] 2>/dev/null; then
-        NEXT_SEC="$RAW_NEXT"
+      REQ_URL="$BASE_URL/api/render/kindle.png?$QUERY"
+
+      HTTP_CODE=$(curl -sS --connect-timeout 8 --max-time 25 \\
+        -D "$HDR_FILE" -o "$PNG_FILE" -w '%{http_code}' "$REQ_URL" 2>/tmp/weather-kiosk-curl.err)
+      CURL_RC=$?
+
+      if [ "$CURL_RC" -eq 0 ] && [ "$HTTP_CODE" = "200" ] && [ -s "$PNG_FILE" ]; then
+        FETCH_OK=1
+        USED_URL="$BASE_URL"
+        USED_ATTEMPT="$ATTEMPT"
+        RAW_ACTION=$(awk -F':' 'tolower($1)=="x-kindle-pull-action" {print $2}' "$HDR_FILE" | tr -d '\\r\\n ' | tr 'A-Z' 'a-z')
+        if [ "$RAW_ACTION" = "stop" ] || [ "$RAW_ACTION" = "continue" ]; then
+          PULL_ACTION="$RAW_ACTION"
+        fi
+        RAW_NEXT=$(awk -F':' 'tolower($1)=="x-next-refresh-seconds" {print $2}' "$HDR_FILE" | tr -dc '0-9')
+        if [ -n "$RAW_NEXT" ] && [ "$RAW_NEXT" -ge 15 ] 2>/dev/null && [ "$RAW_NEXT" -le 86400 ] 2>/dev/null; then
+          NEXT_SEC="$RAW_NEXT"
+        fi
+        NEXT_WAKE=$(awk '{k=tolower($0)} k ~ /^x-kindle-next-wake-at:/ {sub(/^[^:]*:[[:space:]]*/, ""); print}' "$HDR_FILE" | tr -d '\\r\\n ')
+        break
       fi
-      NEXT_WAKE=$(awk '{k=tolower($0)} k ~ /^x-kindle-next-wake-at:/ {sub(/^[^:]*:[[:space:]]*/, ""); print}' "$HDR_FILE" | tr -d '\\r\\n ')
-      break
-    else
+
       CURL_ERR=$(head -n 1 /tmp/weather-kiosk-curl.err 2>/dev/null | tr -d '\\r\\n')
       LAST_ERR="http=$HTTP_CODE rc=$CURL_RC $CURL_ERR"
-      log_msg "CYCLE=$CYCLE URL=$BASE_URL FAILED ($LAST_ERR)"
+      log_msg "CYCLE=$CYCLE URL=$BASE_URL ATTEMPT=$ATTEMPT/$MAX_FETCH_ATTEMPTS FAILED ($LAST_ERR) wifi=\${WIFI_RECONNECT_SEC}s"
+
+      # Skip retry on definitive 4xx HTTP errors
+      case "$HTTP_CODE" in
+        4[0-9][0-9])
+          if [ "$CURL_RC" -eq 0 ]; then
+            break
+          fi
+          ;;
+      esac
+
+      if [ "$ATTEMPT" -lt "$MAX_FETCH_ATTEMPTS" ]; then
+        if check_local_escape; then
+          break
+        fi
+        RETRY_DELAY=$((ATTEMPT * 2))
+        log_msg "CYCLE=$CYCLE URL=$BASE_URL RETRY in \${RETRY_DELAY}s (next=$((ATTEMPT + 1))/$MAX_FETCH_ATTEMPTS)"
+        sleep "$RETRY_DELAY"
+        if ! is_wifi_ready; then
+          PREV_WIFI_SEC="$WIFI_RECONNECT_SEC"
+          ensure_wifi_connected || true
+          WIFI_RECONNECT_SEC=$((PREV_WIFI_SEC + WIFI_RECONNECT_SEC))
+        fi
+      fi
+      ATTEMPT=$((ATTEMPT + 1))
+    done
+
+    if [ "$FETCH_OK" -eq 1 ] || [ -n "$ESCAPE_REASON" ]; then
+      break
     fi
   done
+
+  if [ -n "$ESCAPE_REASON" ]; then
+    log_msg "Local escape triggered during fetch retry: $ESCAPE_REASON"
+    if ensure_wifi_connected; then
+      report_event_to_server "stopped" "$ESCAPE_REASON" ""
+    fi
+    restore_kindle_ui "$ESCAPE_REASON"
+    exit 0
+  fi
 
   if [ "$FETCH_OK" -eq 1 ]; then
     CONSECUTIVE_FAILURES=0
     BYTES=$(wc -c < "$PNG_FILE" 2>/dev/null || echo 0)
     CYCLE_ELAPSED=$(($(get_rtc_epoch) - CYCLE_T0))
-    log_msg "CYCLE=$CYCLE OK url=$USED_URL bytes=$BYTES wifi=\${WIFI_RECONNECT_SEC}s elapsed=\${CYCLE_ELAPSED}s batt=\${BATT}% action=$PULL_ACTION next=\${NEXT_SEC}s wake=$NEXT_WAKE"
+    log_msg "CYCLE=$CYCLE OK url=$USED_URL attempts=$USED_ATTEMPT bytes=$BYTES wifi=\${WIFI_RECONNECT_SEC}s elapsed=\${CYCLE_ELAPSED}s batt=\${BATT}% action=$PULL_ACTION next=\${NEXT_SEC}s wake=$NEXT_WAKE"
 
     if [ "$PULL_ACTION" = "stop" ]; then
       report_event_to_server "stopped" "server_stop" ""
@@ -503,7 +577,7 @@ while :; do
     fi
   else
     CONSECUTIVE_FAILURES=$((CONSECUTIVE_FAILURES + 1))
-    log_msg "CYCLE=$CYCLE ALL_SERVERS_FAILED ($LAST_ERR) fail=$CONSECUTIVE_FAILURES/$MAX_FAILURES batt=\${BATT}%"
+    log_msg "CYCLE=$CYCLE ALL_SERVERS_FAILED ($LAST_ERR) wifi=\${WIFI_RECONNECT_SEC}s fail=$CONSECUTIVE_FAILURES/$MAX_FAILURES batt=\${BATT}%"
     report_event_to_server "error" "" "$LAST_ERR"
     show_status_footer "PULL ERR ($CONSECUTIVE_FAILURES/$MAX_FAILURES) $LAST_ERR | Batt:\${BATT}%"
     if [ "$CONSECUTIVE_FAILURES" -ge "$MAX_FAILURES" ]; then
