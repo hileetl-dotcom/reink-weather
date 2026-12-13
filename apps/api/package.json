@@ -1,0 +1,24 @@
+{
+  "name": "@weather/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --conditions=@weather/source src/index.ts",
+    "start": "node dist/index.js",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "clean": "rm -rf dist *.tsbuildinfo"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.14.1",
+    "@resvg/resvg-js": "^2.6.2",
+    "@weather/core": "workspace:*",
+    "@weather/shared": "workspace:*",
+    "hono": "^4.7.6"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.3"
+  }
+}

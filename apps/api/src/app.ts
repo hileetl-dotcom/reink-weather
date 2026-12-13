@@ -1,0 +1,660 @@
+import {
+  ScheduleLocationResolver,
+  SynthesisEngine,
+  createDefaultProviderConfig,
+  type WeatherProvider,
+} from '@weather/core';
+import {
+  CreateDefaultLocationRequestSchema,
+  CreateScheduleEventRequestSchema,
+  EventSourceSchema,
+  KindleFrontlightRequestSchema,
+  KindleKioskRequestSchema,
+  KindlePullReportRequestSchema,
+  KindlePullStartRequestSchema,
+  KindlePullStopRequestSchema,
+  KindlePushRequestSchema,
+  KindleRestoreRequestSchema,
+  SummaryModeSchema,
+  TAIWAN_COUNTIES,
+  TAIWAN_LOCATIONS,
+  TAIWAN_TOWNSHIPS,
+  UpdateDefaultLocationRequestSchema,
+  UpdateKindleSettingsRequestSchema,
+  UpdateProviderConfigRequestSchema,
+  UpdateScheduleEventRequestSchema,
+  findTaiwanCountyById,
+  findTaiwanCountyByName,
+  findTaiwanLocationById,
+  findTaiwanTownshipsByCounty,
+  type EventSource,
+  type HealthResponse,
+  type KindleOrientation,
+  type KindleRenderMode,
+  type LocationRef,
+  type SummaryMode,
+} from '@weather/shared';
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { createWeatherDatabase, type WeatherDatabase } from './db/index.js';
+import {
+  ApiError,
+  mapErrorToHttpResponse,
+  parseJsonBody,
+  parseOptionalJsonBody,
+} from './errors.js';
+import {
+  renderKindleWeatherPng,
+  type KindleRenderFooterStatus,
+} from './render/index.js';
+import { ForecastService } from './services/forecast-service.js';
+import {
+  KindleController,
+  type KindleControllerOptions,
+} from './services/kindle-controller.js';
+
+export interface CreateAppOptions {
+  /** SQLite 資料庫實例；未提供時自動建立獨立 `:memory:` 資料庫 */
+  db?: WeatherDatabase;
+  /** 靜態註冊的氣象 Provider 陣列 */
+  providers?: readonly WeatherProvider[];
+  /** 可注入自訂綜合評估引擎（預設使用標準 SynthesisEngine） */
+  synthesisEngine?: SynthesisEngine;
+  /** 可注入自訂行程地區解析器 */
+  resolver?: ScheduleLocationResolver;
+  /** 可注入時間函式，便於決定性測試 */
+  now?: () => Date;
+  /** CORS 來源設定（設為 false 可停用；未指定時預設開放） */
+  corsOrigin?: string | string[] | boolean;
+  /** 可注入自訂 Kindle 控制器或設定選項（便於離線 Mock 測試與排程啟用） */
+  kindleController?: KindleController;
+  kindle?: Omit<KindleControllerOptions, 'db' | 'forecastService' | 'now'> & {
+    enableScheduler?: boolean;
+  };
+}
+
+function resolveLocationInput(input: {
+  location?: LocationRef;
+  locationId?: string;
+}): LocationRef | undefined {
+  if (input.location !== undefined) {
+    return input.location;
+  }
+  if (input.locationId !== undefined) {
+    const matched = findTaiwanLocationById(input.locationId);
+    if (!matched) {
+      throw new ApiError(
+        404,
+        'LOCATION_NOT_FOUND',
+        `Unknown locationId "${input.locationId}"`,
+      );
+    }
+    return matched;
+  }
+  return undefined;
+}
+
+function parseRefreshFlag(value: string | undefined): boolean {
+  if (!value) {
+    return false;
+  }
+  const normalized = value.trim().toLowerCase();
+  return normalized === 'true' || normalized === '1';
+}
+
+function parseOptionalSummaryMode(value: string | undefined): SummaryMode | undefined {
+  if (!value || value.trim() === '') {
+    return undefined;
+  }
+  const parsed = SummaryModeSchema.safeParse(value.trim().toLowerCase());
+  if (!parsed.success) {
+    throw new ApiError(
+      400,
+      'INVALID_INPUT',
+      `Invalid summaryMode "${value}" (expected smart_day or full_range)`,
+    );
+  }
+  return parsed.data;
+}
+
+function parseKindleOrientation(
+  value: string | undefined,
+  fallback: KindleOrientation,
+): KindleOrientation {
+  if (!value || value.trim() === '') {
+    return fallback;
+  }
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'landscape' || normalized === 'landscape-right') {
+    return 'landscape-right';
+  }
+  if (normalized === 'landscape-left') {
+    return 'landscape-left';
+  }
+  if (normalized === 'portrait') {
+    return 'portrait';
+  }
+  throw new ApiError(
+    400,
+    'INVALID_INPUT',
+    `Invalid Kindle orientation "${value}" (expected landscape-right, landscape-left, or portrait)`,
+  );
+}
+
+function parsePositiveHours(value: string | undefined): number | undefined {
+  if (!value || value.trim() === '') {
+    return undefined;
+  }
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 168) {
+    throw new ApiError(
+      400,
+      'INVALID_INPUT',
+      `Invalid hours "${value}" (expected a positive number up to 168)`,
+    );
+  }
+  return parsed;
+}
+
+function parseOptionalKindleMode(value: string | undefined): KindleRenderMode | undefined {
+  if (!value || value.trim() === '') {
+    return undefined;
+  }
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'pull' || normalized === 'push' || normalized === 'preview') {
+    return normalized;
+  }
+  return undefined;
+}
+
+function parseOptionalIntRange(
+  value: string | undefined,
+  min: number,
+  max: number,
+): number | undefined {
+  if (!value || value.trim() === '') {
+    return undefined;
+  }
+  const num = Number(value.trim());
+  if (!Number.isInteger(num) || num < min || num > max) {
+    return undefined;
+  }
+  return num;
+}
+
+function parseOptionalBoolParam(value: string | undefined): boolean | undefined {
+  if (!value || value.trim() === '') {
+    return undefined;
+  }
+  const normalized = value.trim().toLowerCase();
+  if (normalized === '1' || normalized === 'true' || normalized === 'yes') {
+    return true;
+  }
+  if (normalized === '0' || normalized === 'false' || normalized === 'no') {
+    return false;
+  }
+  return undefined;
+}
+
+export function createApp(options: CreateAppOptions = {}): Hono {
+  const now = options.now ?? (() => new Date());
+  const db = options.db ?? createWeatherDatabase({ path: ':memory:', now });
+  const providers = options.providers ?? [];
+
+  if (providers.length > 0) {
+    db.providerConfigs.ensureDefaults(
+      providers.map((provider) => createDefaultProviderConfig(provider)),
+    );
+  }
+
+  const forecastService = new ForecastService({
+    db,
+    providers,
+    synthesisEngine: options.synthesisEngine,
+    resolver: options.resolver,
+    now,
+  });
+
+  const kindleController =
+    options.kindleController ??
+    new KindleController({
+      db,
+      forecastService,
+      now,
+      ...(options.kindle ?? {}),
+    });
+
+  if (options.kindle?.enableScheduler) {
+    kindleController.startScheduler();
+  }
+
+  const app = new Hono();
+
+  if (options.corsOrigin !== false) {
+    if (typeof options.corsOrigin === 'string' || Array.isArray(options.corsOrigin)) {
+      app.use('/api/*', cors({ origin: options.corsOrigin }));
+    } else {
+      app.use('/api/*', cors());
+    }
+  }
+
+  app.get('/api/health', (c) => {
+    const payload: HealthResponse = {
+      status: 'ok',
+      service: '@weather/api',
+      timestamp: now().toISOString(),
+    };
+    return c.json(payload);
+  });
+
+  // 台灣行政區參考目錄（預設回傳 22 縣市；支援 ?level=county|township|all 與 &countyId=...）
+  app.get('/api/locations', (c) => {
+    const rawLevel = c.req.query('level')?.trim().toLowerCase() || 'county';
+    const countyId = c.req.query('countyId')?.trim() || undefined;
+
+    if (rawLevel === 'county') {
+      return c.json({ items: [...TAIWAN_COUNTIES] });
+    }
+
+    if (rawLevel === 'township') {
+      if (countyId) {
+        const county = findTaiwanCountyById(countyId) ?? findTaiwanCountyByName(countyId);
+        if (!county) {
+          throw new ApiError(404, 'LOCATION_NOT_FOUND', `Unknown county "${countyId}"`);
+        }
+        return c.json({ items: findTaiwanTownshipsByCounty(county.id) });
+      }
+      return c.json({ items: [...TAIWAN_TOWNSHIPS] });
+    }
+
+    if (rawLevel === 'all') {
+      if (countyId) {
+        const county = findTaiwanCountyById(countyId) ?? findTaiwanCountyByName(countyId);
+        if (!county) {
+          throw new ApiError(404, 'LOCATION_NOT_FOUND', `Unknown county "${countyId}"`);
+        }
+        return c.json({ items: [county, ...findTaiwanTownshipsByCounty(county.id)] });
+      }
+      return c.json({ items: [...TAIWAN_LOCATIONS] });
+    }
+
+    throw new ApiError(
+      400,
+      'INVALID_INPUT',
+      `Invalid locations level "${rawLevel}" (expected county, township, or all)`,
+    );
+  });
+
+  // 依縣市取得所屬鄉鎮市區清單
+  app.get('/api/locations/:countyId/townships', (c) => {
+    const countyId = c.req.param('countyId');
+    const county = findTaiwanCountyById(countyId) ?? findTaiwanCountyByName(countyId);
+    if (!county) {
+      throw new ApiError(404, 'LOCATION_NOT_FOUND', `Unknown county "${countyId}"`);
+    }
+    return c.json({ items: findTaiwanTownshipsByCounty(county.id) });
+  });
+
+  // 預設地區 CRUD
+  app.get('/api/default-locations', (c) => {
+    return c.json({ items: db.defaultLocations.list() });
+  });
+
+  app.post('/api/default-locations', async (c) => {
+    const body = await parseJsonBody(c, CreateDefaultLocationRequestSchema);
+    const location = resolveLocationInput(body);
+    if (!location) {
+      throw new ApiError(400, 'VALIDATION_ERROR', 'Either location or locationId must be provided');
+    }
+
+    const created = db.defaultLocations.create({
+      id: body.id,
+      location,
+      sortOrder: body.sortOrder,
+      isPrimary: body.isPrimary,
+    });
+    return c.json(created, 201);
+  });
+
+  app.patch('/api/default-locations/:id', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseJsonBody(c, UpdateDefaultLocationRequestSchema);
+    const location = resolveLocationInput(body);
+
+    const updated = db.defaultLocations.update(id, {
+      ...(location !== undefined ? { location } : {}),
+      ...(body.sortOrder !== undefined ? { sortOrder: body.sortOrder } : {}),
+      ...(body.isPrimary !== undefined ? { isPrimary: body.isPrimary } : {}),
+    });
+
+    if (!updated) {
+      throw new ApiError(404, 'NOT_FOUND', `Default location "${id}" not found`);
+    }
+
+    return c.json(updated);
+  });
+
+  app.delete('/api/default-locations/:id', (c) => {
+    const id = c.req.param('id');
+    const deleted = db.defaultLocations.delete(id);
+    if (!deleted) {
+      throw new ApiError(404, 'NOT_FOUND', `Default location "${id}" not found`);
+    }
+    return c.body(null, 204);
+  });
+
+  // 日曆行程 CRUD
+  app.get('/api/schedule-events', (c) => {
+    const startTime = c.req.query('startTime') || undefined;
+    const endTime = c.req.query('endTime') || undefined;
+    const rawSource = c.req.query('source') || undefined;
+
+    let source: EventSource | undefined;
+    if (rawSource !== undefined) {
+      const parsedSource = EventSourceSchema.safeParse(rawSource);
+      if (!parsedSource.success) {
+        throw new ApiError(400, 'INVALID_INPUT', `Invalid event source: "${rawSource}"`);
+      }
+      source = parsedSource.data;
+    }
+
+    const items = db.scheduleEvents.list({ startTime, endTime, source });
+    return c.json({ items });
+  });
+
+  app.post('/api/schedule-events', async (c) => {
+    const body = await parseJsonBody(c, CreateScheduleEventRequestSchema);
+    const created = db.scheduleEvents.create({
+      id: body.id,
+      title: body.title,
+      startTime: body.startTime,
+      endTime: body.endTime,
+      locationId: body.locationId,
+      rawLocationText: body.rawLocationText,
+      source: body.source,
+      externalEventId: body.externalEventId,
+    });
+    return c.json(created, 201);
+  });
+
+  app.patch('/api/schedule-events/:id', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseJsonBody(c, UpdateScheduleEventRequestSchema);
+
+    const updated = db.scheduleEvents.update(id, {
+      ...(body.title !== undefined ? { title: body.title } : {}),
+      ...(body.startTime !== undefined ? { startTime: body.startTime } : {}),
+      ...(body.endTime !== undefined ? { endTime: body.endTime } : {}),
+      ...(body.locationId !== undefined ? { locationId: body.locationId } : {}),
+      ...(body.rawLocationText !== undefined ? { rawLocationText: body.rawLocationText } : {}),
+      ...(body.source !== undefined ? { source: body.source } : {}),
+      ...(body.externalEventId !== undefined ? { externalEventId: body.externalEventId } : {}),
+    });
+
+    if (!updated) {
+      throw new ApiError(404, 'NOT_FOUND', `Schedule event "${id}" not found`);
+    }
+
+    return c.json(updated);
+  });
+
+  app.delete('/api/schedule-events/:id', (c) => {
+    const id = c.req.param('id');
+    const deleted = db.scheduleEvents.delete(id);
+    if (!deleted) {
+      throw new ApiError(404, 'NOT_FOUND', `Schedule event "${id}" not found`);
+    }
+    return c.body(null, 204);
+  });
+
+  // Provider 執行期設定管理
+  app.get('/api/providers', (c) => {
+    return c.json({ items: db.providerConfigs.list() });
+  });
+
+  app.patch('/api/providers/:providerId', async (c) => {
+    const providerId = c.req.param('providerId');
+    const body = await parseJsonBody(c, UpdateProviderConfigRequestSchema);
+
+    const updated = db.providerConfigs.update(providerId, {
+      ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+      ...(body.fetchIntervalMinutes !== undefined
+        ? { fetchIntervalMinutes: body.fetchIntervalMinutes }
+        : {}),
+      ...(body.weight !== undefined ? { weight: body.weight } : {}),
+    });
+
+    if (!updated) {
+      throw new ApiError(404, 'NOT_FOUND', `Provider config "${providerId}" not found`);
+    }
+
+    return c.json(updated);
+  });
+
+  // 綜合預報查詢端點
+  app.get('/api/forecast', async (c) => {
+    const startTime = c.req.query('startTime') || undefined;
+    const endTime = c.req.query('endTime') || undefined;
+    const locationId = c.req.query('locationId') || undefined;
+    const refresh = parseRefreshFlag(c.req.query('refresh'));
+    const summaryMode = parseOptionalSummaryMode(c.req.query('summaryMode'));
+
+    const forecast = await forecastService.queryForecast({
+      startTime,
+      endTime,
+      locationId,
+      refresh,
+      summaryMode,
+      signal: c.req.raw.signal,
+    });
+
+    return c.json(forecast);
+  });
+
+  // Kindle Paperwhite 5 電子紙 PNG 渲染端點
+  app.get('/api/render/kindle.png', async (c) => {
+    const savedSettings = kindleController.getSettings();
+    const startTime = c.req.query('startTime') || undefined;
+    const explicitEndTime = c.req.query('endTime') || undefined;
+    let endTime = explicitEndTime;
+    const explicitHours = parsePositiveHours(c.req.query('hours'));
+    const hours = explicitHours ?? (endTime === undefined ? savedSettings.hours : undefined);
+    const locationId = c.req.query('locationId') || undefined;
+    const refresh = parseRefreshFlag(c.req.query('refresh'));
+    const explicitSummaryMode = parseOptionalSummaryMode(c.req.query('summaryMode'));
+    const summaryMode: SummaryMode =
+      explicitSummaryMode ??
+      (startTime === undefined && explicitEndTime === undefined ? 'smart_day' : 'full_range');
+    const orientation = parseKindleOrientation(
+      c.req.query('orientation'),
+      savedSettings.orientation,
+    );
+    const preview = parseRefreshFlag(c.req.query('preview'));
+
+    const mode = parseOptionalKindleMode(
+      c.req.query('mode') ?? c.req.header('x-kindle-mode'),
+    );
+    const batteryLevel = parseOptionalIntRange(
+      c.req.query('battery') ?? c.req.header('x-kindle-battery'),
+      0,
+      100,
+    );
+    const isCharging = parseOptionalBoolParam(
+      c.req.query('charging') ?? c.req.header('x-kindle-charging'),
+    );
+    const usbOnline = parseOptionalBoolParam(
+      c.req.query('usb') ?? c.req.header('x-kindle-usb'),
+    );
+    const cycleCount = parseOptionalIntRange(
+      c.req.query('cycle') ?? c.req.header('x-kindle-cycle'),
+      0,
+      1_000_000,
+    );
+    const wifiReconnectSeconds = parseOptionalIntRange(
+      c.req.query('wifiSec') ?? c.req.header('x-kindle-wifi-seconds'),
+      0,
+      600,
+    );
+
+    const pullDirective =
+      mode === 'pull'
+        ? kindleController.handlePullRenderRequest({
+            batteryLevel,
+            isCharging,
+            usbOnline,
+            cycleCount,
+            wifiReconnectSeconds,
+          })
+        : undefined;
+
+    if (!endTime && hours !== undefined) {
+      const baseMs = startTime ? Date.parse(startTime) : now().getTime();
+      if (!Number.isNaN(baseMs)) {
+        endTime = new Date(baseMs + hours * 60 * 60 * 1000).toISOString();
+      }
+    }
+
+    const forecast = await forecastService.queryForecast({
+      startTime,
+      endTime,
+      locationId,
+      refresh,
+      summaryMode,
+      signal: c.req.raw.signal,
+    });
+
+    let deviceFooter: KindleRenderFooterStatus | undefined;
+    if (savedSettings.pullShowFooterStatus) {
+      if (pullDirective) {
+        deviceFooter = {
+          mode: 'pull',
+          pullState: pullDirective.action === 'stop' ? 'stopping' : 'active',
+          batteryLevel,
+          isCharging,
+          nextWakeAt: pullDirective.expectedNextWakeAt,
+          nextRefreshSeconds: pullDirective.nextRefreshSeconds,
+          cycleCount,
+        };
+      } else if (mode === 'push') {
+        deviceFooter = {
+          mode: 'push',
+          batteryLevel,
+          isCharging,
+        };
+      } else if (preview && savedSettings.pullState !== 'idle') {
+        deviceFooter = {
+          mode: 'preview',
+          pullState: savedSettings.pullState,
+          batteryLevel: savedSettings.pullHeartbeat.batteryLevel,
+          isCharging: savedSettings.pullHeartbeat.isCharging,
+          nextWakeAt: savedSettings.pullHeartbeat.expectedNextWakeAt,
+          nextRefreshSeconds: savedSettings.pullIntervalSeconds,
+        };
+      }
+    }
+
+    const rendered = renderKindleWeatherPng(forecast, {
+      ...(options.kindle?.renderPngOptions ?? {}),
+      orientation,
+      preview,
+      ...(deviceFooter !== undefined ? { deviceFooter } : {}),
+    });
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'image/png',
+      'Content-Length': String(rendered.png.byteLength),
+      'Cache-Control': 'no-store',
+      'X-Kindle-Orientation': rendered.orientation,
+      'X-Kindle-Dimensions': `${rendered.width}x${rendered.height}`,
+      'X-Forecast-Generated-At': forecast.generatedAt,
+    };
+
+    if (pullDirective) {
+      headers['X-Kindle-Pull-Action'] = pullDirective.action;
+      headers['X-Next-Refresh-Seconds'] = String(pullDirective.nextRefreshSeconds);
+      headers['X-Kindle-Next-Wake-At'] = pullDirective.expectedNextWakeAt;
+    }
+
+    return new Response(new Uint8Array(rendered.png), {
+      status: 200,
+      headers,
+    });
+  });
+
+  // Kindle 遠端控制與設定端點
+  app.get('/api/kindle/settings', (c) => {
+    return c.json(kindleController.getSettings());
+  });
+
+  app.patch('/api/kindle/settings', async (c) => {
+    const body = await parseJsonBody(c, UpdateKindleSettingsRequestSchema);
+    return c.json(kindleController.updateSettings(body));
+  });
+
+  app.get('/api/kindle/status', async (c) => {
+    const host = c.req.query('host') || undefined;
+    const status = await kindleController.getStatus(host);
+    return c.json(status);
+  });
+
+  app.post('/api/kindle/push', async (c) => {
+    const body = await parseOptionalJsonBody(c, KindlePushRequestSchema);
+    const result = await kindleController.push(body, c.req.raw.signal);
+    return c.json(result);
+  });
+
+  app.post('/api/kindle/kiosk', async (c) => {
+    const body = await parseOptionalJsonBody(c, KindleKioskRequestSchema);
+    const result = await kindleController.enterKiosk(body, c.req.raw.signal);
+    return c.json(result);
+  });
+
+  app.post('/api/kindle/restore', async (c) => {
+    const body = await parseOptionalJsonBody(c, KindleRestoreRequestSchema);
+    const result = await kindleController.restore(body);
+    return c.json(result);
+  });
+
+  app.patch('/api/kindle/light', async (c) => {
+    const body = await parseJsonBody(c, KindleFrontlightRequestSchema);
+    const result = await kindleController.setFrontlight(body);
+    return c.json(result);
+  });
+
+  app.post('/api/kindle/pull/start', async (c) => {
+    const body = await parseOptionalJsonBody(c, KindlePullStartRequestSchema);
+    const result = await kindleController.startPullMode(body);
+    return c.json(result);
+  });
+
+  app.post('/api/kindle/pull/stop', async (c) => {
+    const body = await parseOptionalJsonBody(c, KindlePullStopRequestSchema);
+    const result = await kindleController.stopPullMode(body);
+    return c.json(result);
+  });
+
+  app.post('/api/kindle/pull/report', async (c) => {
+    const body = await parseJsonBody(c, KindlePullReportRequestSchema);
+    const result = kindleController.recordPullReport(body);
+    return c.json(result);
+  });
+
+  app.notFound((c) => {
+    return c.json(
+      {
+        error: {
+          code: 'NOT_FOUND',
+          message: `Route ${c.req.method} ${c.req.path} not found`,
+        },
+      },
+      404,
+    );
+  });
+
+  app.onError((error, c) => {
+    const mapped = mapErrorToHttpResponse(error);
+    return c.json(mapped.body, mapped.statusCode);
+  });
+
+  return app;
+}

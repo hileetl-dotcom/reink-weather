@@ -1,0 +1,32 @@
+{
+  "name": "reink-weather",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Give retired e-readers a second life as a schedule-aware weather dashboard powered by multi-source forecast synthesis and confidence scoring",
+  "engines": {
+    "node": ">=24.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @weather/api --filter @weather/web dev",
+    "dev:api": "pnpm --filter @weather/api dev",
+    "dev:web": "pnpm --filter @weather/web dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "clean": "pnpm -r clean",
+    "verify:cwa": "pnpm --filter @weather/core... build && node --env-file-if-exists=.env packages/core/scripts/verify-cwa.mjs",
+    "verify:open-meteo": "pnpm --filter @weather/core... build && node --env-file-if-exists=.env packages/core/scripts/verify-open-meteo.mjs",
+    "kindle:push": "node scripts/kindle.mjs push",
+    "kindle:watch": "node scripts/kindle.mjs watch",
+    "kindle:kiosk": "node scripts/kindle.mjs kiosk",
+    "kindle:restore": "node scripts/kindle.mjs restore",
+    "kindle:status": "node scripts/kindle.mjs status"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

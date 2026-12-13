@@ -1,0 +1,687 @@
+import { z } from 'zod';
+
+/** 地點模型（台灣 MVP + 未來國際相容） */
+export const LocationRefSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  countryCode: z.string().min(2).default('TW'),
+  county: z.string().min(1),
+  township: z.string().min(1).optional(),
+  lat: z.number().min(-90).max(90).optional(),
+  lon: z.number().min(-180).max(180).optional(),
+});
+
+export type LocationRef = z.infer<typeof LocationRefSchema>;
+
+/** 預設關注地區模型（對應 SQLite default_locations） */
+export const DefaultLocationSchema = z.object({
+  id: z.string().min(1),
+  location: LocationRefSchema,
+  sortOrder: z.number().int().nonnegative(),
+  isPrimary: z.boolean(),
+  createdAt: z.string().min(1),
+  updatedAt: z.string().min(1),
+});
+
+export type DefaultLocation = z.infer<typeof DefaultLocationSchema>;
+
+/** 穩定天氣現象列舉碼（便於 Web / App / 電子紙等終端渲染） */
+export const WEATHER_CONDITIONS = [
+  'clear',
+  'partly_cloudy',
+  'cloudy',
+  'rain',
+  'heavy_rain',
+  'thunderstorm',
+  'fog',
+  'unknown',
+] as const;
+
+export const WeatherConditionSchema = z.enum(WEATHER_CONDITIONS);
+export type WeatherCondition = z.infer<typeof WeatherConditionSchema>;
+
+/** 綜合評估信心度等級 */
+export const CONFIDENCE_LEVELS = ['high', 'medium', 'low'] as const;
+export const ConfidenceLevelSchema = z.enum(CONFIDENCE_LEVELS);
+export type ConfidenceLevel = z.infer<typeof ConfidenceLevelSchema>;
+
+/** 標準化預報時段（Tier-1 核心：溫度 + 降雨；Tier-2 預留 extras） */
+export const NormalizedForecastSlotSchema = z.object({
+  provider: z.string().min(1),
+  locationId: z.string().min(1),
+  startTime: z.string().min(1),
+  endTime: z.string().min(1),
+  temperature: z.object({
+    minC: z.number(),
+    maxC: z.number(),
+    apparentC: z.number().optional(),
+  }),
+  precipitation: z.object({
+    probability: z.number().min(0).max(100),
+    amountMm: z.number().min(0).optional(),
+    /** 若來源模型未提供原生降雨機率（例如 Open-Meteo jma_seamless），設為 false */
+    probabilityAvailable: z.boolean().optional(),
+  }),
+  weatherCode: WeatherConditionSchema,
+  weatherText: z.string(),
+  extras: z
+    .object({
+      humidity: z.number().min(0).max(100).optional(),
+      windSpeedMs: z.number().min(0).optional(),
+      uvIndex: z.number().min(0).optional(),
+      aqi: z.number().min(0).optional(),
+    })
+    .optional(),
+  fetchedAt: z.string().min(1),
+});
+
+export type NormalizedForecastSlot = z.infer<typeof NormalizedForecastSlotSchema>;
+
+/** 行程來源（預留 Google Calendar 選擇性整合） */
+export const EventSourceSchema = z.enum(['manual', 'google_calendar']);
+export type EventSource = z.infer<typeof EventSourceSchema>;
+
+/** 日曆行程模型 */
+export const ScheduleEventSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  startTime: z.string().min(1),
+  endTime: z.string().min(1),
+  locationId: z.string().min(1).optional(),
+  rawLocationText: z.string().optional(),
+  source: EventSourceSchema,
+  externalEventId: z.string().min(1).optional(),
+  updatedAt: z.string().min(1),
+});
+
+export type ScheduleEvent = z.infer<typeof ScheduleEventSchema>;
+
+/** Provider 執行期設定（對應 SQLite provider_configs） */
+export const ProviderConfigSchema = z.object({
+  providerId: z.string().min(1),
+  enabled: z.boolean(),
+  fetchIntervalMinutes: z.number().int().positive(),
+  weight: z.number().nonnegative(),
+  lastFetchedAt: z.string().optional(),
+  lastError: z.string().optional(),
+});
+
+export type ProviderConfig = z.infer<typeof ProviderConfigSchema>;
+
+/** 綜合摘要計算模式：smart_day（依作息聚焦今日／21:00 後明日，排除無行程深夜 00–06）或 full_range（全查詢區間） */
+export const SUMMARY_MODES = ['smart_day', 'full_range'] as const;
+export const SummaryModeSchema = z.enum(SUMMARY_MODES);
+export type SummaryMode = z.infer<typeof SummaryModeSchema>;
+
+/** 綜合摘要聚焦日別 */
+export const SUMMARY_FOCUS_DAYS = ['today', 'tomorrow', 'custom'] as const;
+export const SummaryFocusDaySchema = z.enum(SUMMARY_FOCUS_DAYS);
+export type SummaryFocusDay = z.infer<typeof SummaryFocusDaySchema>;
+
+/** 綜合摘要實際聚焦範圍中繼資訊（讓 Web Dashboard / Kindle 明確呈現主摘要涵蓋時段） */
+export const SynthesizedForecastSummaryFocusSchema = z.object({
+  mode: SummaryModeSchema,
+  targetDay: SummaryFocusDaySchema,
+  label: z.string().min(1),
+  startTime: z.string().min(1),
+  endTime: z.string().min(1),
+  excludedOvernight: z.boolean(),
+  segmentCount: z.number().int().nonnegative(),
+});
+
+export type SynthesizedForecastSummaryFocus = z.infer<
+  typeof SynthesizedForecastSummaryFocusSchema
+>;
+
+/** API-first 綜合預報精簡摘要（專為電子紙 / Widget / 卡片頂部設計） */
+export const SynthesizedForecastSummarySchema = z.object({
+  headline: z.string(),
+  locationLabel: z.string(),
+  tempMinC: z.number(),
+  tempMaxC: z.number(),
+  apparentTempMinC: z.number().optional(),
+  apparentTempMaxC: z.number().optional(),
+  maxRainProbability: z.number().min(0).max(100),
+  primaryCondition: WeatherConditionSchema,
+  umbrellaRecommended: z.boolean(),
+  advisories: z.array(z.string()),
+  /** 整體多來源背書信心度（可選，向後相容） */
+  confidence: ConfidenceLevelSchema.optional(),
+  /** 是否存在顯著來源分歧或背書來源觸發非對稱備傘提醒（可選，向後相容） */
+  hasDivergence: z.boolean().optional(),
+  /** 綜合摘要實際聚焦時段資訊（可選，向後相容） */
+  focus: SynthesizedForecastSummaryFocusSchema.optional(),
+});
+
+export type SynthesizedForecastSummary = z.infer<typeof SynthesizedForecastSummarySchema>;
+
+/** 單一氣象來源在融合時段內的原始明細（供多來源對比與分歧呈現） */
+export const SynthesizedForecastSourceDetailSchema = z.object({
+  provider: z.string().min(1),
+  temperature: z.object({
+    minC: z.number(),
+    maxC: z.number(),
+    apparentC: z.number().optional(),
+  }),
+  precipitation: z.object({
+    probability: z.number().min(0).max(100),
+    amountMm: z.number().min(0).optional(),
+    probabilityAvailable: z.boolean().optional(),
+  }),
+  condition: WeatherConditionSchema,
+  weatherText: z.string(),
+});
+
+export type SynthesizedForecastSourceDetail = z.infer<
+  typeof SynthesizedForecastSourceDetailSchema
+>;
+
+/** API-first 綜合預報分時段明細 */
+export const SynthesizedForecastSegmentSchema = z.object({
+  location: LocationRefSchema,
+  sourceType: z.enum(['schedule', 'default']),
+  matchedEventTitle: z.string().optional(),
+  startTime: z.string().min(1),
+  endTime: z.string().min(1),
+  sources: z.array(z.string().min(1)),
+  sourceDetails: z.array(SynthesizedForecastSourceDetailSchema).optional(),
+  temperature: z.object({
+    minC: z.number(),
+    maxC: z.number(),
+    apparentC: z.number().optional(),
+    spreadMinMaxC: z.tuple([z.number(), z.number()]).optional(),
+  }),
+  precipitation: z.object({
+    probability: z.number().min(0).max(100),
+    probabilitySpread: z.tuple([z.number(), z.number()]).optional(),
+  }),
+  condition: WeatherConditionSchema,
+  weatherText: z.string(),
+  confidence: ConfidenceLevelSchema,
+});
+
+export type SynthesizedForecastSegment = z.infer<typeof SynthesizedForecastSegmentSchema>;
+
+/** API-first 綜合預報完整回應 */
+export const SynthesizedForecastResponseSchema = z.object({
+  generatedAt: z.string().min(1),
+  dateRange: z.object({
+    start: z.string().min(1),
+    end: z.string().min(1),
+  }),
+  resolvedBy: z.enum(['schedule', 'default', 'mixed']),
+  summary: SynthesizedForecastSummarySchema,
+  segments: z.array(SynthesizedForecastSegmentSchema),
+});
+
+export type SynthesizedForecastResponse = z.infer<typeof SynthesizedForecastResponseSchema>;
+
+/** 健康檢查 API 回應 */
+export const HealthResponseSchema = z.object({
+  status: z.literal('ok'),
+  service: z.string(),
+  timestamp: z.string(),
+});
+
+export type HealthResponse = z.infer<typeof HealthResponseSchema>;
+
+/** 統一 API 錯誤回應格式 */
+export const ApiErrorResponseSchema = z.object({
+  error: z.object({
+    code: z.string().min(1),
+    message: z.string().min(1),
+    details: z.unknown().optional(),
+  }),
+});
+
+export type ApiErrorResponse = z.infer<typeof ApiErrorResponseSchema>;
+
+/** 列表端點回應封裝 */
+export const LocationsListResponseSchema = z.object({
+  items: z.array(LocationRefSchema),
+});
+export type LocationsListResponse = z.infer<typeof LocationsListResponseSchema>;
+
+export const DefaultLocationsListResponseSchema = z.object({
+  items: z.array(DefaultLocationSchema),
+});
+export type DefaultLocationsListResponse = z.infer<typeof DefaultLocationsListResponseSchema>;
+
+export const ScheduleEventsListResponseSchema = z.object({
+  items: z.array(ScheduleEventSchema),
+});
+export type ScheduleEventsListResponse = z.infer<typeof ScheduleEventsListResponseSchema>;
+
+export const ProviderConfigsListResponseSchema = z.object({
+  items: z.array(ProviderConfigSchema),
+});
+export type ProviderConfigsListResponse = z.infer<typeof ProviderConfigsListResponseSchema>;
+
+/** 新增預設地區請求 */
+export const CreateDefaultLocationRequestSchema = z
+  .object({
+    id: z.string().trim().min(1).optional(),
+    location: LocationRefSchema.optional(),
+    locationId: z.string().trim().min(1).optional(),
+    sortOrder: z.number().int().nonnegative().optional(),
+    isPrimary: z.boolean().optional(),
+  })
+  .refine((data) => data.location !== undefined || data.locationId !== undefined, {
+    message: 'Either location or locationId must be provided',
+  });
+
+export type CreateDefaultLocationRequest = z.infer<typeof CreateDefaultLocationRequestSchema>;
+
+/** 更新預設地區請求 */
+export const UpdateDefaultLocationRequestSchema = z
+  .object({
+    location: LocationRefSchema.optional(),
+    locationId: z.string().trim().min(1).optional(),
+    sortOrder: z.number().int().nonnegative().optional(),
+    isPrimary: z.boolean().optional(),
+  })
+  .refine(
+    (data) =>
+      data.location !== undefined ||
+      data.locationId !== undefined ||
+      data.sortOrder !== undefined ||
+      data.isPrimary !== undefined,
+    {
+      message: 'At least one field must be provided for update',
+    },
+  );
+
+export type UpdateDefaultLocationRequest = z.infer<typeof UpdateDefaultLocationRequestSchema>;
+
+/** 新增日曆行程請求 */
+export const CreateScheduleEventRequestSchema = z.object({
+  id: z.string().trim().min(1).optional(),
+  title: z.string().trim().min(1),
+  startTime: z.string().trim().min(1),
+  endTime: z.string().trim().min(1),
+  locationId: z.string().trim().min(1).optional(),
+  rawLocationText: z.string().trim().optional(),
+  source: EventSourceSchema.optional(),
+  externalEventId: z.string().trim().min(1).optional(),
+});
+
+export type CreateScheduleEventRequest = z.infer<typeof CreateScheduleEventRequestSchema>;
+
+/** 更新日曆行程請求 */
+export const UpdateScheduleEventRequestSchema = z
+  .object({
+    title: z.string().trim().min(1).optional(),
+    startTime: z.string().trim().min(1).optional(),
+    endTime: z.string().trim().min(1).optional(),
+    locationId: z.string().trim().min(1).nullable().optional(),
+    rawLocationText: z.string().trim().nullable().optional(),
+    source: EventSourceSchema.optional(),
+    externalEventId: z.string().trim().min(1).nullable().optional(),
+  })
+  .refine(
+    (data) =>
+      data.title !== undefined ||
+      data.startTime !== undefined ||
+      data.endTime !== undefined ||
+      data.locationId !== undefined ||
+      data.rawLocationText !== undefined ||
+      data.source !== undefined ||
+      data.externalEventId !== undefined,
+    {
+      message: 'At least one field must be provided for update',
+    },
+  );
+
+export type UpdateScheduleEventRequest = z.infer<typeof UpdateScheduleEventRequestSchema>;
+
+/** 更新 Provider 設定請求 */
+export const UpdateProviderConfigRequestSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    fetchIntervalMinutes: z.number().int().positive().optional(),
+    weight: z.number().nonnegative().optional(),
+  })
+  .refine(
+    (data) =>
+      data.enabled !== undefined ||
+      data.fetchIntervalMinutes !== undefined ||
+      data.weight !== undefined,
+    {
+      message: 'At least one field must be provided for update',
+    },
+  );
+
+export type UpdateProviderConfigRequest = z.infer<typeof UpdateProviderConfigRequestSchema>;
+
+/** Kindle Paperwhite 5 螢幕擺放方向 */
+export const KINDLE_ORIENTATIONS = ['landscape-right', 'landscape-left', 'portrait'] as const;
+export const KindleOrientationSchema = z.enum(KINDLE_ORIENTATIONS);
+export type KindleOrientation = z.infer<typeof KindleOrientationSchema>;
+
+/** Kindle 無線 Pull 模式狀態機 */
+export const KINDLE_PULL_STATES = ['idle', 'active', 'stopping'] as const;
+export const KindlePullStateSchema = z.enum(KINDLE_PULL_STATES);
+export type KindlePullState = z.infer<typeof KindlePullStateSchema>;
+
+/** Server 回應給 Kindle Pull 客戶端的動作指令 */
+export const KINDLE_PULL_ACTIONS = ['continue', 'stop'] as const;
+export const KindlePullActionSchema = z.enum(KINDLE_PULL_ACTIONS);
+export type KindlePullAction = z.infer<typeof KindlePullActionSchema>;
+
+/** 畫面渲染／更新來源模式 */
+export const KINDLE_RENDER_MODES = ['pull', 'push', 'preview'] as const;
+export const KindleRenderModeSchema = z.enum(KINDLE_RENDER_MODES);
+export type KindleRenderMode = z.infer<typeof KindleRenderModeSchema>;
+
+/** Kindle 無線 Pull 心跳與運行遙測（持久化於 SQLite） */
+export const KindlePullHeartbeatSchema = z.object({
+  lastHeartbeatAt: z.string().min(1).optional(),
+  batteryLevel: z.number().int().min(0).max(100).optional(),
+  isCharging: z.boolean().optional(),
+  usbOnline: z.boolean().optional(),
+  mode: KindleRenderModeSchema.optional(),
+  cycleCount: z.number().int().nonnegative().optional(),
+  wifiReconnectSeconds: z.number().int().nonnegative().optional(),
+  expectedNextWakeAt: z.string().min(1).optional(),
+  lastAction: KindlePullActionSchema.optional(),
+  consecutiveSuccesses: z.number().int().nonnegative().default(0),
+  consecutiveFailures: z.number().int().nonnegative().default(0),
+  lastError: z.string().min(1).optional(),
+  lastStoppedAt: z.string().min(1).optional(),
+  lastStopReason: z.string().min(1).optional(),
+});
+
+export type KindlePullHeartbeat = z.infer<typeof KindlePullHeartbeatSchema>;
+
+/** Kindle Server URL 驗證（僅允許 http/https 且無空白或 shell 控制字元） */
+export const KindleServerUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .refine(
+    (value) => {
+      if (/[\s'"`$;|&<>\\]/.test(value)) {
+        return false;
+      }
+      try {
+        const parsed = new URL(value);
+        return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.host);
+      } catch {
+        return false;
+      }
+    },
+    {
+      message: 'Server URL must be a valid http:// or https:// URL without spaces or shell characters',
+    },
+  );
+
+/** Kindle 顯示與排程持久化設定（對應 SQLite kindle_settings） */
+export const KindleSettingsSchema = z.object({
+  host: z.string().trim().min(1),
+  orientation: KindleOrientationSchema,
+  frontlight: z.number().int().min(0).max(24),
+  hours: z.number().int().min(1).max(168),
+  autoPushEnabled: z.boolean(),
+  autoPushIntervalMinutes: z.number().int().min(1).max(1440),
+  preventSleepOnPush: z.boolean(),
+  lastPushedAt: z.string().min(1).optional(),
+  lastPushError: z.string().min(1).optional(),
+  pullState: KindlePullStateSchema.default('idle'),
+  pullServerUrls: z.array(KindleServerUrlSchema).default([]),
+  pullIntervalSeconds: z.number().int().min(15).max(86400).default(1800),
+  pullNightSleepEnabled: z.boolean().default(true),
+  pullNightStartHour: z.number().int().min(0).max(23).default(23),
+  pullNightEndHour: z.number().int().min(0).max(23).default(7),
+  pullShowFooterStatus: z.boolean().default(true),
+  pullMaxFailures: z.number().int().min(1).max(20).default(5),
+  pullStopOnUsbReplug: z.boolean().default(true),
+  pullHeartbeat: KindlePullHeartbeatSchema.default({
+    consecutiveSuccesses: 0,
+    consecutiveFailures: 0,
+  }),
+  updatedAt: z.string().min(1),
+});
+
+export type KindleSettings = z.infer<typeof KindleSettingsSchema>;
+
+/** GET/PATCH /api/kindle/settings 回應（附加白名單、控制開關、建議區網 URL 與逾時判定） */
+export const KindleSettingsResponseSchema = KindleSettingsSchema.extend({
+  allowedHosts: z.array(z.string().min(1)),
+  controlEnabled: z.boolean(),
+  suggestedServerUrls: z.array(z.string().min(1)).default([]),
+  pullOverdue: z.boolean().default(false),
+});
+
+export type KindleSettingsResponse = z.infer<typeof KindleSettingsResponseSchema>;
+
+/** 更新 Kindle 顯示與排程設定請求 */
+export const UpdateKindleSettingsRequestSchema = z
+  .object({
+    host: z.string().trim().min(1).optional(),
+    orientation: KindleOrientationSchema.optional(),
+    frontlight: z.number().int().min(0).max(24).optional(),
+    hours: z.number().int().min(1).max(168).optional(),
+    autoPushEnabled: z.boolean().optional(),
+    autoPushIntervalMinutes: z.number().int().min(1).max(1440).optional(),
+    preventSleepOnPush: z.boolean().optional(),
+    pullServerUrls: z.array(KindleServerUrlSchema).max(5).optional(),
+    pullIntervalSeconds: z.number().int().min(15).max(86400).optional(),
+    pullNightSleepEnabled: z.boolean().optional(),
+    pullNightStartHour: z.number().int().min(0).max(23).optional(),
+    pullNightEndHour: z.number().int().min(0).max(23).optional(),
+    pullShowFooterStatus: z.boolean().optional(),
+    pullMaxFailures: z.number().int().min(1).max(20).optional(),
+    pullStopOnUsbReplug: z.boolean().optional(),
+  })
+  .refine(
+    (data) =>
+      data.host !== undefined ||
+      data.orientation !== undefined ||
+      data.frontlight !== undefined ||
+      data.hours !== undefined ||
+      data.autoPushEnabled !== undefined ||
+      data.autoPushIntervalMinutes !== undefined ||
+      data.preventSleepOnPush !== undefined ||
+      data.pullServerUrls !== undefined ||
+      data.pullIntervalSeconds !== undefined ||
+      data.pullNightSleepEnabled !== undefined ||
+      data.pullNightStartHour !== undefined ||
+      data.pullNightEndHour !== undefined ||
+      data.pullShowFooterStatus !== undefined ||
+      data.pullMaxFailures !== undefined ||
+      data.pullStopOnUsbReplug !== undefined,
+    {
+      message: 'At least one field must be provided for update',
+    },
+  );
+
+export type UpdateKindleSettingsRequest = z.infer<typeof UpdateKindleSettingsRequestSchema>;
+
+/** Kindle 裝置即時狀態 */
+export const KindleDeviceModeSchema = z.enum(['kiosk', 'normal', 'unknown']);
+export type KindleDeviceMode = z.infer<typeof KindleDeviceModeSchema>;
+
+export const KindleDeviceStatusSchema = z.object({
+  host: z.string().min(1),
+  connected: z.boolean(),
+  checkedAt: z.string().min(1),
+  firmwareVersion: z.string().optional(),
+  powerdState: z.string().optional(),
+  batteryLevel: z.number().min(0).max(100).optional(),
+  isCharging: z.boolean().optional(),
+  preventScreenSaver: z.boolean().optional(),
+  disableScreenOff: z.boolean().optional(),
+  frontlight: z.number().int().min(0).max(24).optional(),
+  lab126GuiRunning: z.boolean().optional(),
+  lab126GuiRaw: z.string().optional(),
+  mode: KindleDeviceModeSchema,
+});
+
+export type KindleDeviceStatus = z.infer<typeof KindleDeviceStatusSchema>;
+
+/** 立即推送畫面至 Kindle 請求 */
+export const KindlePushRequestSchema = z.object({
+  host: z.string().trim().min(1).optional(),
+  orientation: KindleOrientationSchema.optional(),
+  locationId: z.string().trim().min(1).optional(),
+  hours: z.number().int().min(1).max(168).optional(),
+  refresh: z.boolean().optional(),
+  preventSleep: z.boolean().optional(),
+});
+
+export type KindlePushRequest = z.infer<typeof KindlePushRequestSchema>;
+
+/** 推送畫面回應 */
+export const KindlePushResponseSchema = z.object({
+  ok: z.literal(true),
+  host: z.string().min(1),
+  orientation: KindleOrientationSchema,
+  dimensions: z.string().min(1),
+  bytes: z.number().int().nonnegative(),
+  forecastGeneratedAt: z.string().min(1),
+  wokeFromState: z.string().optional(),
+  pushedAt: z.string().min(1),
+});
+
+export type KindlePushResponse = z.infer<typeof KindlePushResponseSchema>;
+
+/** 進入純顯示模式（Kiosk）請求 */
+export const KindleKioskRequestSchema = z.object({
+  host: z.string().trim().min(1).optional(),
+  light: z.number().int().min(0).max(24).optional(),
+  pushAfter: z.boolean().optional(),
+  orientation: KindleOrientationSchema.optional(),
+  locationId: z.string().trim().min(1).optional(),
+  hours: z.number().int().min(1).max(168).optional(),
+  refresh: z.boolean().optional(),
+});
+
+export type KindleKioskRequest = z.infer<typeof KindleKioskRequestSchema>;
+
+/** 進入純顯示模式回應 */
+export const KindleKioskResponseSchema = z.object({
+  ok: z.literal(true),
+  host: z.string().min(1),
+  frontlight: z.number().int().min(0).max(24),
+  mode: z.literal('kiosk'),
+  pushResult: KindlePushResponseSchema.optional(),
+  updatedAt: z.string().min(1),
+});
+
+export type KindleKioskResponse = z.infer<typeof KindleKioskResponseSchema>;
+
+/** 恢復正常閱讀模式（Restore）請求 */
+export const KindleRestoreRequestSchema = z.object({
+  host: z.string().trim().min(1).optional(),
+});
+
+export type KindleRestoreRequest = z.infer<typeof KindleRestoreRequestSchema>;
+
+/** 恢復正常閱讀模式回應 */
+export const KindleRestoreResponseSchema = z.object({
+  ok: z.literal(true),
+  host: z.string().min(1),
+  mode: z.literal('normal'),
+  updatedAt: z.string().min(1),
+});
+
+export type KindleRestoreResponse = z.infer<typeof KindleRestoreResponseSchema>;
+
+/** 獨立調整裝置前光亮度請求 */
+export const KindleFrontlightRequestSchema = z.object({
+  host: z.string().trim().min(1).optional(),
+  light: z.number().int().min(0).max(24),
+});
+
+export type KindleFrontlightRequest = z.infer<typeof KindleFrontlightRequestSchema>;
+
+/** 調整裝置前光亮度回應 */
+export const KindleFrontlightResponseSchema = z.object({
+  ok: z.literal(true),
+  host: z.string().min(1),
+  frontlight: z.number().int().min(0).max(24),
+  updatedAt: z.string().min(1),
+});
+
+export type KindleFrontlightResponse = z.infer<typeof KindleFrontlightResponseSchema>;
+
+/** 啟動 Kindle 無線 Pull 模式請求（透過 SSH 部署腳本與設定並背景啟動） */
+export const KindlePullStartRequestSchema = z.object({
+  host: z.string().trim().min(1).optional(),
+  serverUrls: z.array(KindleServerUrlSchema).min(1).max(5).optional(),
+  intervalSeconds: z.number().int().min(15).max(86400).optional(),
+  light: z.number().int().min(0).max(24).optional(),
+  maxCycles: z.number().int().min(0).max(1000).optional(),
+  testMode: z.boolean().optional(),
+  nightSleepEnabled: z.boolean().optional(),
+  nightStartHour: z.number().int().min(0).max(23).optional(),
+  nightEndHour: z.number().int().min(0).max(23).optional(),
+  showFooterStatus: z.boolean().optional(),
+  maxFailures: z.number().int().min(1).max(20).optional(),
+  stopOnUsbReplug: z.boolean().optional(),
+});
+
+export type KindlePullStartRequest = z.infer<typeof KindlePullStartRequestSchema>;
+
+/** 啟動 Kindle 無線 Pull 模式回應 */
+export const KindlePullStartResponseSchema = z.object({
+  ok: z.literal(true),
+  host: z.string().min(1),
+  pullState: z.literal('active'),
+  serverUrls: z.array(KindleServerUrlSchema).min(1),
+  intervalSeconds: z.number().int().min(15).max(86400),
+  frontlight: z.number().int().min(0).max(24),
+  maxCycles: z.number().int().min(0).max(1000),
+  remoteDir: z.string().min(1),
+  startedAt: z.string().min(1),
+});
+
+export type KindlePullStartResponse = z.infer<typeof KindlePullStartResponseSchema>;
+
+/** 停止 Kindle 無線 Pull 模式請求（預設預約下次喚醒停止；可選立即 SSH 停止） */
+export const KindlePullStopRequestSchema = z.object({
+  host: z.string().trim().min(1).optional(),
+  immediateSsh: z.boolean().optional(),
+});
+
+export type KindlePullStopRequest = z.infer<typeof KindlePullStopRequestSchema>;
+
+/** 停止 Kindle 無線 Pull 模式回應 */
+export const KindlePullStopResponseSchema = z.object({
+  ok: z.literal(true),
+  pullState: z.enum(['stopping', 'idle']),
+  immediateSshExecuted: z.boolean(),
+  message: z.string().min(1),
+  updatedAt: z.string().min(1),
+});
+
+export type KindlePullStopResponse = z.infer<typeof KindlePullStopResponseSchema>;
+
+/** Kindle 端上報 Pull 狀態／停機／錯誤事件請求 */
+export const KindlePullReportEventSchema = z.enum(['heartbeat', 'stopped', 'error']);
+export type KindlePullReportEvent = z.infer<typeof KindlePullReportEventSchema>;
+
+export const KindlePullReportRequestSchema = z.object({
+  event: KindlePullReportEventSchema,
+  batteryLevel: z.number().int().min(0).max(100).optional(),
+  isCharging: z.boolean().optional(),
+  usbOnline: z.boolean().optional(),
+  cycleCount: z.number().int().nonnegative().optional(),
+  wifiReconnectSeconds: z.number().int().nonnegative().optional(),
+  reason: z.string().trim().min(1).max(120).optional(),
+  error: z.string().trim().min(1).max(500).optional(),
+});
+
+export type KindlePullReportRequest = z.infer<typeof KindlePullReportRequestSchema>;
+
+/** Kindle 端上報事件回應 */
+export const KindlePullReportResponseSchema = z.object({
+  ok: z.literal(true),
+  pullState: KindlePullStateSchema,
+  action: KindlePullActionSchema,
+  nextRefreshSeconds: z.number().int().min(15).max(86400),
+  expectedNextWakeAt: z.string().min(1),
+  recordedAt: z.string().min(1),
+});
+
+export type KindlePullReportResponse = z.infer<typeof KindlePullReportResponseSchema>;

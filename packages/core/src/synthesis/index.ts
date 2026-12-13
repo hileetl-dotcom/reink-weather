@@ -1,0 +1,51 @@
+export {
+  buildForecastHeadline,
+  evaluateLifestyleAdvisories,
+  formatProviderShortName,
+  formatTemperatureValue,
+  getWeatherConditionLabel,
+  type BuildHeadlineInput,
+} from './advisories.js';
+export {
+  WEATHER_CONDITION_SEVERITY,
+  alignAndFuseOutcomes,
+  computeComparableRainProbabilities,
+  evaluateSegmentConfidence,
+  fuseWeightedSlots,
+  getEffectiveRainProbability,
+  normalizePrimaryProviderId,
+  selectPrimaryCondition,
+  selectRepresentativeCondition,
+  type AlignAndFuseOptions,
+  type FuseIntervalOptions,
+  type WeightedSlot,
+} from './fusion.js';
+export {
+  DEFAULT_OVERNIGHT_END_HOUR,
+  DEFAULT_TOMORROW_SWITCH_HOUR,
+  computeSmartDayFocusWindow,
+  selectSummarySegments,
+  type SelectedSummarySegmentsResult,
+  type SmartDayFocusConfig,
+  type SmartDayFocusWindow,
+  type SummaryFocusOptions,
+} from './summary-focus.js';
+export { SynthesisEngine, synthesizeForecast } from './synthesis-engine.js';
+export {
+  DEFAULT_ADVISORY_THRESHOLDS,
+  DEFAULT_CONFIDENCE_THRESHOLDS,
+  DEFAULT_PRIMARY_PROVIDER_ID,
+  SynthesisError,
+  type AdvisoryThresholds,
+  type ConfidenceLevel,
+  type ConfidenceThresholds,
+  type CorroboratorRainDivergence,
+  type LifestyleAdvisoryInput,
+  type LifestyleAdvisoryResult,
+  type SynthesisEngineOptions,
+  type SynthesisErrorCode,
+  type SynthesisTargetInput,
+  type SynthesizeSingleInput,
+  type SynthesizeTargetsInput,
+  type TimeWindow,
+} from './types.js';
