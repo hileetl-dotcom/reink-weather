@@ -1,10 +1,22 @@
 # reink-weather
 
+[![License](https://img.shields.io/github/license/thomson1973/reink-weather)](./LICENSE)
+![Node.js](https://img.shields.io/badge/Node.js-%3E%3D24-339933?logo=node.js&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)
+![pnpm](https://img.shields.io/badge/pnpm-%3E%3D10-F69220?logo=pnpm&logoColor=white)
+![E-Ink](https://img.shields.io/badge/E--Ink-Kindle%20Ready-222222)
+
 > Give retired e-readers (Kindle, Kobo, and more) a second life as a schedule-aware weather dashboard — powered by multi-source forecast synthesis and confidence scoring.
 
 **reink-weather** 是一套以「**生活節奏**」與「**除役電子紙裝置再利用**」為核心理念打造的 API-first 氣象綜合預報系統。
 
 它整合多個氣象資料來源、依你的日常作息與行程自動切換關注地點與時段，並將預報渲染為高對比灰階電子紙看板，讓閒置或除役的電子書閱讀器重獲新生，成為低功耗、不刺眼的桌面天氣顯示器。
+
+<p align="center">
+  <img src="./docs/assets/kindle-preview.png" alt="reink-weather Kindle 電子紙天氣看板預覽（示範資料）" width="760" />
+  <br />
+  <sub>電子紙畫面渲染示意（示範資料）：整合行程跨區切換、<code>smart_day</code> 今日聚焦、CWA + Open-Meteo 分歧標記與無線 RTC Pull 狀態頁尾</sub>
+</p>
 
 ---
 
