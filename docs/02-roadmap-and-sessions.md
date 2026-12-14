@@ -1,6 +1,6 @@
 # 階段里程碑與多 Session 分工規劃
 
-> 狀態：`v1.6`  
+> 狀態：`v1.7`  
 > 最後更新：2026-12-14
 
 ---
@@ -105,8 +105,19 @@
   - `@weather/api`：升級 `apps/api/src/render/` 為向量等比置中多解析度渲染管線（保留 PW5 零額外包層 100% 向後相容，支援多裝置直式／橫式旋轉與正向預覽、動態裝置頁尾），新增 `GET /api/render/profiles` 與 `GET /api/render/eink.png`（並確保非 Kindle 裝置拉圖與 `kindle_settings` Pull 心跳完全隔離）。
   - 全倉 155/155 自動化測試、型別檢查與建置全數通過，並完成 `docs/handoff/SESSION-014-eink-multi-resolution.md`。
 
-### Session 015+（後續規劃）：Kobo 實機探測、多裝置電子紙管理與部署最佳化
-- Kobo Clara 2E 實機硬體探測（SSH、`FBInk`、`nickel`/`sickel` 接管與通用恢復機制、RTC 深度休眠與 Wi-Fi 重連）
-- 多品牌「電子紙裝置」管理架構（`eink_devices`、`EinkDeviceDriver` 能力旗標、`Kindle` / `Kobo` / 通用純網址裝置、MUI 分頁升級為支援「新增裝置」之「電子紙裝置」）
+### Session 015（已完成）：Kobo Clara 2E 實機硬體探測、多品牌電子紙架構 ADR-011 與 Standalone 可行性實證
+- **產出**：
+  - 完成 Kobo Clara 2E（`N506` / `goldfinch` / Mark 10、韌體 `4.38.23852`）全項實機硬體探測：
+    - **SSH 特性**：發現原生 `.kobo/ssh-enabled` 之 `ForceCommand /etc/ssh/initial_ssh_setup.sh` 忽略 `$SSH_ORIGINAL_COMMAND`，補上轉發後打通 `BatchMode=yes` 免密碼自動化通道。
+    - **`FBInk` 實機刷屏**：確認 KFMon 內建 `fbink` 為 `Image=No` 精簡版，改裝完整版 `FBInk v1.25.0`（`/usr/bin/fbink`）後成功 1:1 刷上 `1072×1448`（`32bpp`、`GC16`）橫式天氣圖，確認 `landscape-right`（USB-C 在右）方向完全正確且 6 吋清晰可讀。
+    - **GUI 停用與 6 秒無重開機熱恢復**：實證先停看門狗 `sickel` 再停 `nickel`/`hindenburg`/`fontickel`/`strickel` 不觸發重開機；先擷取 `/proc/<pid>/environ` 後可於 6 秒內熱重啟恢復完整閱讀介面（兼顧正常閱讀用途之 Kobo 使用者）。
+    - **硬體 RTC 深度休眠與 NXP 88W8987 Wi-Fi 斷電**：發現僅 `ifconfig mlan0 down` 會被 SDIO `mmc1:0001:1` 擋下（`-38`）；改為 `rmmod moal` + `rmmod mlan` + `/dev/ntx_io` `ioctl(208, 0)` 斷電後，純電池 15 秒 `bd71828-rtc` + `mem` 休眠**誤差 0 秒精準喚醒**（`RC=0`、`DELTA=15s`、喚醒瞬間電流 `~5 mA`），冷上電重連 Wi-Fi 僅需 **7 秒**。
+    - **幽靈觸控與前光**：確認 `fts_ts`（`event1`）靜置 10 秒 `0 bytes` 且休眠期間 IRQ `519 → 519`（不會喚醒 `mem` 休眠），確認純電池 RTC 模式可行；前光確認為 `/sys/class/backlight/mxc_msp430.0/brightness`（`0–100`）＋暖白混光 `/sys/class/leds/aw99703-bl_FL1/color`（`0–10` 反向）。
+    - **Standalone 硬體前置 4/4 全數驗證**：於 macOS 以 `rustc` + `rust-lld` 免 Docker 交叉編譯 `345 KB` 靜態 `armv7-unknown-linux-musleabihf` Rust 執行檔（`ntx-io`）並於 Clara 2E（`glibc 2.11.1`）原生跑通；確認系統內建字型皆為 `QTE` 混淆格式（須打包開源 `.ttf`）；確認 `udev` 非侵入式開機自啟與冷開機／RTC 喚醒區分機制。
+  - 定案 **ADR-011**（多品牌電子紙裝置管理架構：`eink_devices` + `EinkDeviceDriver` 能力旗標 + `kindle`/`kobo`/`generic-pull` 驅動模型），更新 `docs/00-discussion-draft.md`、`docs/03-standalone-mode-proposal.md`、`docs/02-roadmap-and-sessions.md` 並完成 `docs/handoff/SESSION-015-kobo-hardware-probe-and-adr.md`。
+
+### Session 016+（後續規劃）：多品牌電子紙實作、Standalone MVP 與部署最佳化
+- **軌道 A（Server-backed 多品牌電子紙裝置管理，依 ADR-011）**：`004_eink_devices` SQLite Migration（無痛遷移 `kindle_settings`）、`EinkDeviceDriver` 抽象與 `KoboDriver`（含 `ntx-io` / `wget` / `sickel`-first / 熱恢復與 Kobo RTC Pull 腳本生成器）、`/api/eink/devices/*` API、以及 MUI「電子紙裝置」多裝置管理分頁（支援新增 Kindle / Kobo / 通用純網址裝置）。
+- **軌道 B（Standalone 無伺服器獨立模式 MVP，詳見 [03-standalone-mode-proposal.md](./03-standalone-mode-proposal.md)）**：硬體前置已於 SESSION-015 全數通過，待決議是否與軌道 A 並行或接續立項 ADR-012（Rust `armv7-unknown-linux-musleabihf` 單一執行檔、內嵌開源繁體字型、Open-Meteo + 選填 CWA、30 秒冷開機長按 3 秒退出緩衝與 `.kobo/reink-restore` 逃生門）。
 - Docker Compose 打包（API + SQLite Volume + Web）與輕量中文字型最佳化
-- 選擇性擴充（Google Calendar 整合、離線快取強化）
+- 選擇性擴充（6 吋機選配大字模式、Google Calendar 整合維持低優先 opt-in、離線快取強化）

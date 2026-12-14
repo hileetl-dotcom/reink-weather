@@ -1,7 +1,7 @@
 # 天氣綜合預報系統 — 需求定案與設計基線（Phase 0）
 
 > 狀態：`Phase 0 定案（v1.0）`  
-> 最後更新：2026-12-13  
+> 最後更新：2026-12-14  
 > 相關文件：[系統架構設計](./01-architecture-draft.md)｜[里程碑與規劃](./02-roadmap-and-sessions.md)
 
 ---
@@ -53,6 +53,7 @@
 | **ADR-008** | `apps/api` Web 框架選型 | **Hono** 搭配 `@hono/node-server` | 輕量、遵循 Web Standards（`Request`/`Response`）、TypeScript 支援極佳且原生相容 Node 24；內建 `app.request()` 方便離線整合測試，並可平順搭配 Zod 進行請求驗證與 OpenAPI 擴充。 | 2026-12-11 |
 | **ADR-009** | `apps/api` SQLite 存取層選型 | **Node 24 原生 `node:sqlite`（`DatabaseSync`）**搭配版本化 SQL Migration 與強型別 Repository 層 | 專案已鎖定 Node 24（ADR-006），原生 `node:sqlite` 零外部套件與零原生 C++ 編譯依賴（避免 `better-sqlite3` 在 Docker／ARM64／樹莓派跨平台編譯風險），並由 `@types/node` 提供完整型別；搭配 `@weather/shared` Zod 驗證與薄 Repository 封裝即可滿足 4 張 MVP 資料表需求，且保留未來替換為 ORM 的抽換邊界。 | 2026-12-11 |
 | **ADR-010** | 第二氣象來源與多來源融合策略 | 採用 **Open-Meteo（預設 `best_match`，逐 3 小時聚合）**作為資料背書來源，融合採 **A+B 策略（CWA 主錨點 + 背書分歧判定 + 非對稱保守備傘）**，所有門檻支援 `.env` 覆寫 | 經台灣 6 行政區（168 時段）實測，Open-Meteo 免 Key 且溫度與 CWA 高度一致（平均最大溫差約 1.46°C），適合與 CWA 形成獨立體系交叉背書；同時實測發現兩大關鍵規則須納入：(1) Open-Meteo 偶發粗網格系集 PoP 高但主模式降水量為 `0mm`，須以 `amountMm >= 0.3mm` 過濾有效看雨信號；(2) 兩來源同側共識（皆 `< 30%` 或皆 `≥ 50%`）不應降級為 `low`。主顯示在台灣以 CWA 為錨點避免平均稀釋，分歧大時保留 `sourceDetails` 供比對並觸發非對稱備傘提醒；門檻抽為選填 `.env`（`SYNTHESIS_*`、`OPEN_METEO_*`）注入純函式核心，兼顧調校彈性與未來升級 DB/UI 設定邊界。 | 2026-12-13 |
+| **ADR-011** | 多品牌「電子紙裝置」管理架構與驅動抽象 | 以 **`eink_devices` 多裝置資料表**（自 `kindle_settings` 無痛遷移）搭配 **`EinkDeviceDriver` 能力旗標模型**（內建 `kindle`、`kobo`、`generic-pull` 三類驅動，預留 `standalone` 模式位），MUI 後台「Kindle 顯示器」升級為支援「新增裝置」之「電子紙裝置」分頁，既有 `/api/kindle/*` 與 `/api/render/kindle.png` 維持 100% 向後相容 | 經 Kindle PW5（SESSION-011）與 Kobo Clara 2E（SESSION-015）雙平台實機探測，兩者共性極高（皆用 `FBInk` 刷屏、皆採 `bd71828` PMIC RTC `wakealarm` + `mem` 深度休眠、橫式 `landscape-right` 方向一致），但在控制細節差異顯著：Kindle 走 `lipc` + `lab126_gui` + `curl` + 前光 `0–24`；Kobo 走先殺看門狗 `sickel` 再停 `nickel`（保留環境變數可 6 秒無重開機熱恢復）、`wget`（無 `curl`）、前光 `0–100`（`mxc_msp430.0` + 選配色溫混光 `0–10`）、以及 `moal` Wi-Fi 須搭配 `rmmod` + `/dev/ntx_io` `ioctl(208, 0/1)` 斷電方能進入 `mem` 休眠。採能力旗標（`canPush`、`canPull`、`canHotRestore`、`frontlightMax`、`hasWarmth` 等）可讓 UI 動態渲染控制項，同時兼顧無 SSH 的「純網址被動拉圖」通用裝置與正常閱讀用途 Kobo 使用者之安全還原需求。 | 2026-12-14 |
 
 ---
 
