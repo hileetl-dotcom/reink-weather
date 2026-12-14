@@ -1,6 +1,6 @@
 # 階段里程碑與多 Session 分工規劃
 
-> 狀態：`v1.11`  
+> 狀態：`v1.12`  
 > 最後更新：2026-12-14
 
 ---
@@ -171,6 +171,12 @@
   - **MUI 後台整合（`apps/web`）**：新增 `EinkStandalonePanel` 嵌入 `EinkDevicesView`（依 `canStandaloneDeploy` 動態呈現），提供雙端環境檢測報告卡片、防變磚試驗模式／正式常駐模式切換（未通過試驗切換正式模式時顯示警告並需明確確認）、裝置試驗報告橫幅、地區／排程／金鑰設定、一鍵佈署步驟摘要與安全還原確認對話框。
   - **驗證與 Clara 2E 實機閉環驗收**：全倉 TS 測試 **184/184**、Rust 測試 **27/27**、型別檢查、建置與 ARMv7 靜態交叉編譯全數通過；完成實體 **Kobo Clara 2E（純電池）**端到端閉環（雙端環境檢測 13/13 & 14/14 全綠含 `FBInk v1.25.0 Image=Yes` → 2 輪安全試驗模式 `RTC_WAKE rc=0 slept=20s` / `wifi=8s` / `rss=19.7 MiB` 自動熱恢復並寫入 `trial-result.json` → 正式模式 SHA256 去重佈署＋`udev` 安裝 → 安全還原抹除金鑰與 `udev`），並修正無觸控備援提示（明確說明 `nickel` 停用時插 USB 不會掛載磁碟機，改以插電喚醒／Wi-Fi 後台或 SSH 還原），詳見 `docs/handoff/SESSION-020-standalone-deploy-cli-and-mui.md`。
 
-### Session 021+（後續維護與選配擴充）
-- Docker Compose 打包（API + SQLite Volume + Web）與輕量中文字型最佳化
-- 選擇性擴充（6 吋機選配大字模式、Kindle Standalone 延伸支援、Google Calendar 整合維持低優先 opt-in、清理舊版 `KindleDisplayView.tsx`）
+### Session 021+（發佈分發、後續維護與選配擴充）
+- **零 clone 分發與一鍵執行（`npx` / npm 套件 + GitHub Releases）**：
+  - 封裝單一公開 npm 套件 `reink-weather`（支援 `npx reink-weather` 與 `npm install -g reink-weather`）：以 `esbuild`／`tsup` 將 `apps/api` + `packages/core` + `packages/shared` 打包為單一 ESM bundle（`@resvg/resvg-js` 維持外部依賴）並隨附 `apps/web/dist` 靜態檔。
+  - 整合統一 CLI 入口（`reink-weather start`、`reink-weather kindle <cmd>`、`reink-weather standalone <cmd>`），調整 `WEB_DIST_DIR` 依套件安裝路徑解析，並讓 CLI 模式預設將 SQLite 存於持久化使用者目錄（如 `~/.reink-weather/weather.sqlite` 或 `--data-dir`）避免 `npx` 快取清理遺失資料。
+  - 透過 GitHub Actions 自動交叉編譯預建置之 Kobo ARMv7 `reink-standalone` 靜態執行檔並與繁體字型子集、`udev` 範本一併透過 npm 或 GitHub Releases（含 SHA256 校驗自動下載快取）發佈，讓終端使用者免安裝 Rust 與免 `git clone` 即可佈署 Kobo Standalone。
+- **Docker 映像與 Compose 部署**：
+  - 提供官方 Docker Image（`ghcr.io`）與 `docker-compose.yml`（內建 Node 24、SQLite Volume 掛載與 `fonts-noto-cjk` 中文字型），降低 NAS／樹莓派 24/7 常駐部署門檻。
+- **選擇性功能擴充與清理**：
+  - 6 吋機選配大字模式、Kindle Standalone 延伸支援、Google Calendar 整合（維持低優先 opt-in）、清理舊版 `KindleDisplayView.tsx`。
