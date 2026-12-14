@@ -1,6 +1,6 @@
 # 電子紙「Standalone 無伺服器獨立運作模式」評估計畫（Proposal）
 
-> 狀態：`Hardware Feasible（SESSION-015 硬體前置全數通過，待決議與多裝置管理之實作先後順序後立項為 ADR）`  
+> 狀態：`Accepted（已正式定案為 ADR-012，切分為 SESSION-017 至 SESSION-020 四階段實作）`  
 > 建立日期：2026-12-14  
 > 相關文件：[需求定案與 ADR](./00-discussion-draft.md)｜[系統架構設計](./01-architecture-draft.md)｜[里程碑與規劃](./02-roadmap-and-sessions.md)
 

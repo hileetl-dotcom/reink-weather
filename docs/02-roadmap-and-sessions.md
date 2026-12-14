@@ -1,6 +1,6 @@
 # 階段里程碑與多 Session 分工規劃
 
-> 狀態：`v1.7`  
+> 狀態：`v1.8`  
 > 最後更新：2026-12-14
 
 ---
@@ -127,7 +127,34 @@
   - `apps/web` MUI 後台：升級側欄「Kindle 顯示器」為「電子紙裝置」多裝置管理分頁（`EinkDevicesView`、`AddEinkDeviceDialog`、`EinkPullPanel`），支援新增 Kindle / Kobo / 通用純網址裝置，並依 `device.capabilities` 動態呈現控制項（Kobo 顯示 0–100 前光＋ComfortLight 0–10 色溫＋6 秒熱恢復與 `FBInk`/`ntx-io` 狀態；通用純網址裝置隱藏 SSH 按鈕改呈現專屬拉圖 URL 複製卡）。
   - 驗證：全倉 **164/164** 自動化測試、型別檢查與建置通過，並於實體 **Kobo Clara 2E（FW 4.38.23852）**完成端到端實機驗收（即時狀態、前光＋色溫控制、Kiosk＋`1072×1448` 推圖、免重開機熱恢復，以及純電池 2 輪無線 RTC `mem` 深度休眠 Pull：`RTC_WAKE rc=0 slept=15s` 誤差 0 秒、冷重連 12s、`wget -S` 一次拉圖成功並自動熱恢復原廠介面），詳見 `docs/handoff/SESSION-016-multi-device-eink-and-kobo-driver.md`。
 
-### Session 017+（後續規劃）：Standalone 無伺服器獨立模式 MVP 與部署最佳化
-- **軌道 B（Standalone 無伺服器獨立模式 MVP，詳見 [03-standalone-mode-proposal.md](./03-standalone-mode-proposal.md)）**：正式將提案升格為 ADR-012，建立 `devices/eink-standalone/` Rust Crate（`armv7-unknown-linux-musleabihf` 單一靜態執行檔、內嵌開源繁體字型、Open-Meteo + 選填 CWA、30 秒冷開機長按 3 秒退出緩衝與 `.kobo/reink-restore` 逃生門）。
+### Session 017（已完成）：Standalone 模式 ADR-012 定案與 Rust 核心引擎（Slice 1）
+- **產出**：
+  - 正式將 [03-standalone-mode-proposal.md](./03-standalone-mode-proposal.md) 升格為 **ADR-012**（寫入 `docs/00-discussion-draft.md`），定案「佈署時寫入預解析地區設定 `config.json` + 純 Rust 靜態編譯 + 外部 `fontPaths` 搭配精簡繁體開源字型子集 + SVG 轉 `resvg` PNG」與 4 切片路線圖（`SESSION-017`～`020`）。
+  - 抽出 TS / Rust 共用 ADR-010 背書融合測試 Fixture（`packages/core/tests/fixtures/adr010-synthesis-cases.json`，8 組涵蓋零 Key 海外、CWA 主錨點防稀釋、`amountMm < 0.3mm` 濾除假分歧、非對稱保守備傘、同側高雨共識、高溫差低信心、無原生 PoP 模型降級與 21:00 切換明日智慧摘要）並補齊 `@weather/core` Vitest 驗證。
+  - 建立 `devices/eink-standalone/` Rust Crate（`reink-standalone`）：
+    - 採 100% 純 Rust 相依鏈（`ureq 3` + `rustls` + `rustls-rustcrypto` + `webpki-roots` 內嵌 Mozilla 根憑證 + `chrono` + `serde`），於 macOS 以 `rust-lld` 零 Docker、零 C 交叉編譯器靜態編譯出 **`1.6 MB`** `armv7-unknown-linux-musleabihf`（stripped）執行檔。
+    - 完整實作 `config.json` 契約與金鑰遮蔽、Open-Meteo（免 Key、WMO 代碼、逐時轉 3 小時聚合與毛毛雨雜訊濾除）、CWA（`F-D0047` 3 天逐 3 小時鄉鎮與 `F-C0032-001` 36 小時縣市、`Authorization` Header）、ADR-010 融合引擎、智慧主摘要聚焦、夜間長休眠間隔計算，以及 `--check-config` / `--dry-run` / `--json` CLI。
+  - 驗證：全倉 TS 測試 **175/175**、型別檢查與建置全過；Rust 測試 **9/9**（含 8 組 TS/Rust 共用 ADR-010 檢核與 3 份共享 Provider Fixture）全過；完成實網 Open-Meteo 零 Key 與 CWA (`F-D0047-061`) + Open-Meteo 雙來源 `--dry-run` 驗證，並詳記於 `docs/handoff/SESSION-017-standalone-adr012-and-rust-core.md`。
+
+### Session 018（規劃中）：Standalone 本機 SVG→PNG 渲染、開源繁體字型子集與 Kobo 實機單發刷屏（Slice 2）
+- **目標**：
+  - 產出精簡開源繁體字型子集（約 1–2 MB，搭配外部 `fontPaths` 設定，亦支援側載自訂字型）。
+  - 於 Rust 實作 SVG 模板＋`resvg` 本機高對比灰階 PNG 渲染（對齊 `apps/api/src/render/kindle-svg.ts` 排版，並繪製 30 秒冷開機緩衝畫面）。
+  - 串接 `FBInk` 刷屏與單發更新模式（`--once`）。
+- **完成條件**：本機預覽 PNG 視覺驗收通過，且於 Clara 2E 實機單發 `--once` 成功抓預報、本機算圖並 1:1 刷屏，確認耗時與記憶體達標。
+
+### Session 019（規劃中）：Standalone 完整裝置生命週期（RTC 循環、30 秒長按緩衝、`udev` 自啟與逃生門）（Slice 3）
+- **目標**：
+  - 整合 Kobo 硬體控制：`sickel`-first 停用與 6 秒熱恢復、`/dev/ntx_io` `ioctl(208, 0/1)` + `moal`/`mlan` Wi-Fi 斷電重連、`bd71828-rtc` 深度休眠循環。
+  - 實作 Linux `evdev`（`/dev/input/event1`）座標轉換與抗幽靈觸控 3 秒持續長按退出鈕、每 5 秒步進倒數、`.kobo/reink-restore` 逃生門、Restore 同步清除 `CWA_API_KEY`，以及非侵入式 `/etc/udev/rules.d/99-reink-standalone.rules` 開機自啟。
+- **完成條件**：Clara 2E 實機通過冷開機 30 秒緩衝、長按 3 秒還原、`.kobo/reink-restore` 逃生門與純電池多輪 RTC 獨立刷屏驗收。
+
+### Session 020（規劃中）：Standalone 一鍵佈署閉環（CLI + MUI 後台整合）（Slice 4）
+- **目標**：
+  - 開啟 `KoboDriver` 的 `canStandaloneDeploy`，實作後端 `/api/eink/devices/:id/standalone/{deploy,restore}` 與 CLI 佈署工具（SSH 推送 ARMv7 執行檔、字型、`config.json`、`udev` 規則）。
+  - 於 MUI 後台 `EinkDevicesView` 新增 Standalone 設定、一鍵佈署與安全還原（含金鑰清除）介面。
+- **完成條件**：可自 MUI 後台一鍵佈署至 Clara 2E → 拔線獨立運作 → 一鍵或長按安全還原回原廠閱讀介面。
+
+### Session 021+（後續維護與選配擴充）
 - Docker Compose 打包（API + SQLite Volume + Web）與輕量中文字型最佳化
-- 選擇性擴充（6 吋機選配大字模式、Google Calendar 整合維持低優先 opt-in、離線快取強化）
+- 選擇性擴充（6 吋機選配大字模式、Kindle Standalone 延伸支援、Google Calendar 整合維持低優先 opt-in、清理舊版 `KindleDisplayView.tsx`）

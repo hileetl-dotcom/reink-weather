@@ -1,0 +1,682 @@
+{
+  "schemaVersion": 1,
+  "description": "Shared ADR-010 synthesis parity fixtures verified by both TypeScript (@weather/core) and Rust (devices/eink-standalone).",
+  "cases": [
+    {
+      "id": "single_source_open_meteo_overseas",
+      "description": "Zero-key overseas location using only Open-Meteo (no CWA anchor)",
+      "location": {
+        "id": "jp-tokyo",
+        "name": "東京",
+        "county": "東京都",
+        "countryCode": "JP",
+        "lat": 35.6762,
+        "lon": 139.6503
+      },
+      "primaryProviderId": "cwa",
+      "generatedAt": "2026-12-14T08:00:00+08:00",
+      "outcomes": [
+        {
+          "providerId": "open-meteo",
+          "ok": true,
+          "slots": [
+            {
+              "provider": "open-meteo",
+              "locationId": "jp-tokyo",
+              "startTime": "2026-12-14T09:00:00+08:00",
+              "endTime": "2026-12-14T12:00:00+08:00",
+              "temperature": { "minC": 12.2, "maxC": 15.8, "apparentC": 11.5 },
+              "precipitation": { "probability": 45, "amountMm": 0.8 },
+              "weatherCode": "rain",
+              "weatherText": "小雨",
+              "fetchedAt": "2026-12-14T08:00:00+08:00"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "summary": {
+          "headline": "東京｜12.2–15.8°C｜降雨機率 45%，建議攜帶雨具",
+          "locationLabel": "東京",
+          "tempMinC": 12.2,
+          "tempMaxC": 15.8,
+          "maxRainProbability": 45,
+          "primaryCondition": "rain",
+          "umbrellaRecommended": true,
+          "confidence": "medium",
+          "hasDivergence": false,
+          "advisories": [
+            "有降雨機率，建議攜帶折疊傘",
+            "低溫偏冷，請加強保暖並穿著厚外套"
+          ]
+        },
+        "segments": [
+          {
+            "startTime": "2026-12-14T09:00:00+08:00",
+            "endTime": "2026-12-14T12:00:00+08:00",
+            "tempMinC": 12.2,
+            "tempMaxC": 15.8,
+            "rainProbability": 45,
+            "condition": "rain",
+            "weatherText": "小雨",
+            "confidence": "medium"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cwa_anchor_high_confidence_consensus",
+      "description": "CWA primary anchor preserved without averaging dilution when Open-Meteo agrees",
+      "location": {
+        "id": "tw-taipei-daan",
+        "name": "臺北市大安區",
+        "county": "臺北市",
+        "township": "大安區",
+        "countryCode": "TW",
+        "lat": 25.0264,
+        "lon": 121.5435
+      },
+      "primaryProviderId": "cwa",
+      "generatedAt": "2026-12-14T08:00:00+08:00",
+      "outcomes": [
+        {
+          "providerId": "cwa",
+          "ok": true,
+          "slots": [
+            {
+              "provider": "cwa",
+              "locationId": "tw-taipei-daan",
+              "startTime": "2026-12-14T09:00:00+08:00",
+              "endTime": "2026-12-14T12:00:00+08:00",
+              "temperature": { "minC": 21, "maxC": 25, "apparentC": 23 },
+              "precipitation": { "probability": 20 },
+              "weatherCode": "partly_cloudy",
+              "weatherText": "晴時多雲",
+              "fetchedAt": "2026-12-14T08:00:00+08:00"
+            }
+          ]
+        },
+        {
+          "providerId": "open-meteo",
+          "ok": true,
+          "slots": [
+            {
+              "provider": "open-meteo",
+              "locationId": "tw-taipei-daan",
+              "startTime": "2026-12-14T09:00:00+08:00",
+              "endTime": "2026-12-14T12:00:00+08:00",
+              "temperature": { "minC": 22.4, "maxC": 26.2, "apparentC": 24.5 },
+              "precipitation": { "probability": 25, "amountMm": 0 },
+              "weatherCode": "cloudy",
+              "weatherText": "陰天",
+              "fetchedAt": "2026-12-14T08:00:00+08:00"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "summary": {
+          "headline": "臺北市大安區｜21–25°C｜晴時多雲，降雨機率 20%",
+          "locationLabel": "臺北市大安區",
+          "tempMinC": 21,
+          "tempMaxC": 25,
+          "maxRainProbability": 20,
+          "primaryCondition": "partly_cloudy",
+          "umbrellaRecommended": false,
+          "confidence": "high",
+          "hasDivergence": false,
+          "advisories": [
+            "氣溫舒適且降雨機率低，穿著輕便衣物即可"
+          ]
+        },
+        "segments": [
+          {
+            "startTime": "2026-12-14T09:00:00+08:00",
+            "endTime": "2026-12-14T12:00:00+08:00",
+            "tempMinC": 21,
+            "tempMaxC": 25,
+            "rainProbability": 20,
+            "condition": "partly_cloudy",
+            "weatherText": "晴時多雲",
+            "confidence": "high"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cwa_anchor_unverified_open_meteo_pop_zero_mm",
+      "description": "ADR-010 effectiveRainMinMm filter suppresses false divergence when Open-Meteo has high PoP but 0mm precipitation",
+      "location": {
+        "id": "tw-taipei-daan",
+        "name": "臺北市大安區",
+        "county": "臺北市",
+        "township": "大安區",
+        "countryCode": "TW",
+        "lat": 25.0264,
+        "lon": 121.5435
+      },
+      "primaryProviderId": "cwa",
+      "generatedAt": "2026-12-14T08:00:00+08:00",
+      "outcomes": [
+        {
+          "providerId": "cwa",
+          "ok": true,
+          "slots": [
+            {
+              "provider": "cwa",
+              "locationId": "tw-taipei-daan",
+              "startTime": "2026-12-14T12:00:00+08:00",
+              "endTime": "2026-12-14T15:00:00+08:00",
+              "temperature": { "minC": 22, "maxC": 26 },
+              "precipitation": { "probability": 10 },
+              "weatherCode": "cloudy",
+              "weatherText": "多雲",
+              "fetchedAt": "2026-12-14T08:00:00+08:00"
+            }
+          ]
+        },
+        {
+          "providerId": "open-meteo",
+          "ok": true,
+          "slots": [
+            {
+              "provider": "open-meteo",
+              "locationId": "tw-taipei-daan",
+              "startTime": "2026-12-14T12:00:00+08:00",
+              "endTime": "2026-12-14T15:00:00+08:00",
+              "temperature": { "minC": 21.5, "maxC": 25.5 },
+              "precipitation": { "probability": 96, "amountMm": 0 },
+              "weatherCode": "cloudy",
+              "weatherText": "陰天",
+              "fetchedAt": "2026-12-14T08:00:00+08:00"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "summary": {
+          "headline": "臺北市大安區｜22–26°C｜多雲陰天，降雨機率 10%",
+          "locationLabel": "臺北市大安區",
+          "tempMinC": 22,
+          "tempMaxC": 26,
+          "maxRainProbability": 10,
+          "primaryCondition": "cloudy",
+          "umbrellaRecommended": false,
+          "confidence": "high",
+          "hasDivergence": false,
+          "advisories": [
+            "氣溫舒適且降雨機率低，穿著輕便衣物即可"
+          ]
+        },
+        "segments": [
+          {
+            "startTime": "2026-12-14T12:00:00+08:00",
+            "endTime": "2026-12-14T15:00:00+08:00",
+            "tempMinC": 22,
+            "tempMaxC": 26,
+            "rainProbability": 10,
+            "condition": "cloudy",
+            "weatherText": "多雲",
+            "confidence": "high"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cwa_anchor_corroborator_rain_divergence_asymmetric_umbrella",
+      "description": "ADR-010 cross-decision-line divergence triggers low confidence and asymmetric backup umbrella recommendation",
+      "location": {
+        "id": "tw-taipei-daan",
+        "name": "臺北市大安區",
+        "county": "臺北市",
+        "township": "大安區",
+        "countryCode": "TW",
+        "lat": 25.0264,
+        "lon": 121.5435
+      },
+      "primaryProviderId": "cwa",
+      "generatedAt": "2026-12-14T08:00:00+08:00",
+      "outcomes": [
+        {
+          "providerId": "cwa",
+          "ok": true,
+          "slots": [
+            {
+              "provider": "cwa",
+              "locationId": "tw-taipei-daan",
+              "startTime": "2026-12-14T15:00:00+08:00",
+              "endTime": "2026-12-14T18:00:00+08:00",
+              "temperature": { "minC": 21, "maxC": 24 },
+              "precipitation": { "probability": 20 },
+              "weatherCode": "cloudy",
+              "weatherText": "多雲",
+              "fetchedAt": "2026-12-14T08:00:00+08:00"
+            }
+          ]
+        },
+        {
+          "providerId": "open-meteo",
+          "ok": true,
+          "slots": [
+            {
+              "provider": "open-meteo",
+              "locationId": "tw-taipei-daan",
+              "startTime": "2026-12-14T15:00:00+08:00",
+              "endTime": "2026-12-14T18:00:00+08:00",
+              "temperature": { "minC": 20.5, "maxC": 23.5 },
+              "precipitation": { "probability": 65, "amountMm": 1.4 },
+              "weatherCode": "rain",
+              "weatherText": "中雨",
+              "fetchedAt": "2026-12-14T08:00:00+08:00"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "summary": {
+          "headline": "臺北市大安區｜21–24°C｜降雨機率 20%（來源分歧），建議備用雨具",
+          "locationLabel": "臺北市大安區",
+          "tempMinC": 21,
+          "tempMaxC": 24,
+          "maxRainProbability": 20,
+          "primaryCondition": "cloudy",
+          "umbrellaRecommended": true,
+          "confidence": "low",
+          "hasDivergence": true,
+          "advisories": [
+            "氣象來源對降雨看法分歧（CWA 20% / Open-Meteo 65%），天氣變數較大，建議備用雨具"
+          ]
+        },
+        "segments": [
+          {
+            "startTime": "2026-12-14T15:00:00+08:00",
+            "endTime": "2026-12-14T18:00:00+08:00",
+            "tempMinC": 21,
+            "tempMaxC": 24,
+            "rainProbability": 20,
+            "probabilitySpread": [20, 65],
+            "condition": "cloudy",
+            "weatherText": "多雲",
+            "confidence": "low"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cwa_anchor_same_side_wet_consensus",
+      "description": "ADR-010 same-side wet consensus (both >= 50%) is not downgraded despite 40% spread",
+      "location": {
+        "id": "tw-keelung-renai",
+        "name": "基隆市仁愛區",
+        "county": "基隆市",
+        "township": "仁愛區",
+        "countryCode": "TW",
+        "lat": 25.1283,
+        "lon": 121.7419
+      },
+      "primaryProviderId": "cwa",
+      "generatedAt": "2026-12-14T08:00:00+08:00",
+      "outcomes": [
+        {
+          "providerId": "cwa",
+          "ok": true,
+          "slots": [
+            {
+              "provider": "cwa",
+              "locationId": "tw-keelung-renai",
+              "startTime": "2026-12-14T12:00:00+08:00",
+              "endTime": "2026-12-14T15:00:00+08:00",
+              "temperature": { "minC": 18, "maxC": 20 },
+              "precipitation": { "probability": 55 },
+              "weatherCode": "rain",
+              "weatherText": "陰短暫雨",
+              "fetchedAt": "2026-12-14T08:00:00+08:00"
+            }
+          ]
+        },
+        {
+          "providerId": "open-meteo",
+          "ok": true,
+          "slots": [
+            {
+              "provider": "open-meteo",
+              "locationId": "tw-keelung-renai",
+              "startTime": "2026-12-14T12:00:00+08:00",
+              "endTime": "2026-12-14T15:00:00+08:00",
+              "temperature": { "minC": 17.8, "maxC": 20.5 },
+              "precipitation": { "probability": 95, "amountMm": 2.1 },
+              "weatherCode": "rain",
+              "weatherText": "中雨",
+              "fetchedAt": "2026-12-14T08:00:00+08:00"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "summary": {
+          "headline": "基隆市仁愛區｜18–20°C｜降雨機率 55%，建議攜帶雨具",
+          "locationLabel": "基隆市仁愛區",
+          "tempMinC": 18,
+          "tempMaxC": 20,
+          "maxRainProbability": 55,
+          "primaryCondition": "rain",
+          "umbrellaRecommended": true,
+          "confidence": "high",
+          "hasDivergence": false,
+          "advisories": [
+            "有降雨機率，建議攜帶折疊傘",
+            "早晚稍有涼意，建議備件薄外套"
+          ]
+        },
+        "segments": [
+          {
+            "startTime": "2026-12-14T12:00:00+08:00",
+            "endTime": "2026-12-14T15:00:00+08:00",
+            "tempMinC": 18,
+            "tempMaxC": 20,
+            "rainProbability": 55,
+            "probabilitySpread": [55, 95],
+            "condition": "rain",
+            "weatherText": "陰短暫雨",
+            "confidence": "high"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cwa_anchor_large_temp_spread_low_confidence",
+      "description": "Temperature spread >= 5C downgrades confidence to low and triggers large swing + cold advisories",
+      "location": {
+        "id": "tw-taichung-xitun",
+        "name": "臺中市西屯區",
+        "county": "臺中市",
+        "township": "西屯區",
+        "countryCode": "TW",
+        "lat": 24.1632,
+        "lon": 120.6407
+      },
+      "primaryProviderId": "cwa",
+      "generatedAt": "2026-12-14T08:00:00+08:00",
+      "outcomes": [
+        {
+          "providerId": "cwa",
+          "ok": true,
+          "slots": [
+            {
+              "provider": "cwa",
+              "locationId": "tw-taichung-xitun",
+              "startTime": "2026-12-14T09:00:00+08:00",
+              "endTime": "2026-12-14T12:00:00+08:00",
+              "temperature": { "minC": 14, "maxC": 22 },
+              "precipitation": { "probability": 10 },
+              "weatherCode": "clear",
+              "weatherText": "晴天",
+              "fetchedAt": "2026-12-14T08:00:00+08:00"
+            }
+          ]
+        },
+        {
+          "providerId": "open-meteo",
+          "ok": true,
+          "slots": [
+            {
+              "provider": "open-meteo",
+              "locationId": "tw-taichung-xitun",
+              "startTime": "2026-12-14T09:00:00+08:00",
+              "endTime": "2026-12-14T12:00:00+08:00",
+              "temperature": { "minC": 19, "maxC": 28 },
+              "precipitation": { "probability": 15, "amountMm": 0 },
+              "weatherCode": "clear",
+              "weatherText": "晴朗",
+              "fetchedAt": "2026-12-14T08:00:00+08:00"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "summary": {
+          "headline": "臺中市西屯區｜14–22°C｜晴朗，降雨機率 10%",
+          "locationLabel": "臺中市西屯區",
+          "tempMinC": 14,
+          "tempMaxC": 22,
+          "maxRainProbability": 10,
+          "primaryCondition": "clear",
+          "umbrellaRecommended": false,
+          "confidence": "low",
+          "hasDivergence": true,
+          "advisories": [
+            "日夜溫差達 8°C，建議採洋蔥式穿搭",
+            "低溫偏冷，請加強保暖並穿著厚外套"
+          ]
+        },
+        "segments": [
+          {
+            "startTime": "2026-12-14T09:00:00+08:00",
+            "endTime": "2026-12-14T12:00:00+08:00",
+            "tempMinC": 14,
+            "tempMaxC": 22,
+            "rainProbability": 10,
+            "condition": "clear",
+            "weatherText": "晴天",
+            "confidence": "low"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cwa_anchor_jma_no_native_pop",
+      "description": "Open-Meteo model without native PoP (probabilityAvailable: false) is skipped in PoP divergence comparison",
+      "location": {
+        "id": "tw-taipei-daan",
+        "name": "臺北市大安區",
+        "county": "臺北市",
+        "township": "大安區",
+        "countryCode": "TW",
+        "lat": 25.0264,
+        "lon": 121.5435
+      },
+      "primaryProviderId": "cwa",
+      "generatedAt": "2026-12-14T08:00:00+08:00",
+      "outcomes": [
+        {
+          "providerId": "cwa",
+          "ok": true,
+          "slots": [
+            {
+              "provider": "cwa",
+              "locationId": "tw-taipei-daan",
+              "startTime": "2026-12-14T12:00:00+08:00",
+              "endTime": "2026-12-14T15:00:00+08:00",
+              "temperature": { "minC": 21, "maxC": 24 },
+              "precipitation": { "probability": 20 },
+              "weatherCode": "cloudy",
+              "weatherText": "多雲",
+              "fetchedAt": "2026-12-14T08:00:00+08:00"
+            }
+          ]
+        },
+        {
+          "providerId": "open-meteo",
+          "ok": true,
+          "slots": [
+            {
+              "provider": "open-meteo",
+              "locationId": "tw-taipei-daan",
+              "startTime": "2026-12-14T12:00:00+08:00",
+              "endTime": "2026-12-14T15:00:00+08:00",
+              "temperature": { "minC": 21.5, "maxC": 24.2 },
+              "precipitation": { "probability": 65, "amountMm": 1.2, "probabilityAvailable": false },
+              "weatherCode": "rain",
+              "weatherText": "小雨",
+              "fetchedAt": "2026-12-14T08:00:00+08:00"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "summary": {
+          "headline": "臺北市大安區｜21–24°C｜多雲陰天，降雨機率 20%",
+          "locationLabel": "臺北市大安區",
+          "tempMinC": 21,
+          "tempMaxC": 24,
+          "maxRainProbability": 20,
+          "primaryCondition": "cloudy",
+          "umbrellaRecommended": false,
+          "confidence": "high",
+          "hasDivergence": false,
+          "advisories": [
+            "氣溫舒適且降雨機率低，穿著輕便衣物即可"
+          ]
+        },
+        "segments": [
+          {
+            "startTime": "2026-12-14T12:00:00+08:00",
+            "endTime": "2026-12-14T15:00:00+08:00",
+            "tempMinC": 21,
+            "tempMaxC": 24,
+            "rainProbability": 20,
+            "condition": "cloudy",
+            "weatherText": "多雲",
+            "confidence": "high"
+          }
+        ]
+      }
+    },
+    {
+      "id": "smart_day_focus_switches_to_tomorrow_after_21h",
+      "description": "Smart-day summary focus switches to tomorrow after 21:00+08:00 and excludes default overnight 00:00-06:00",
+      "location": {
+        "id": "tw-taipei-daan",
+        "name": "臺北市大安區",
+        "county": "臺北市",
+        "township": "大安區",
+        "countryCode": "TW",
+        "lat": 25.0264,
+        "lon": 121.5435
+      },
+      "primaryProviderId": "cwa",
+      "generatedAt": "2026-12-14T21:30:00+08:00",
+      "summaryFocus": {
+        "mode": "smart_day",
+        "referenceTime": "2026-12-14T21:30:00+08:00"
+      },
+      "outcomes": [
+        {
+          "providerId": "cwa",
+          "ok": true,
+          "slots": [
+            {
+              "provider": "cwa",
+              "locationId": "tw-taipei-daan",
+              "startTime": "2026-12-14T21:00:00+08:00",
+              "endTime": "2026-12-15T00:00:00+08:00",
+              "temperature": { "minC": 16, "maxC": 18 },
+              "precipitation": { "probability": 80 },
+              "weatherCode": "rain",
+              "weatherText": "有雨",
+              "fetchedAt": "2026-12-14T21:30:00+08:00"
+            },
+            {
+              "provider": "cwa",
+              "locationId": "tw-taipei-daan",
+              "startTime": "2026-12-15T00:00:00+08:00",
+              "endTime": "2026-12-15T06:00:00+08:00",
+              "temperature": { "minC": 13, "maxC": 15 },
+              "precipitation": { "probability": 70 },
+              "weatherCode": "rain",
+              "weatherText": "短暫雨",
+              "fetchedAt": "2026-12-14T21:30:00+08:00"
+            },
+            {
+              "provider": "cwa",
+              "locationId": "tw-taipei-daan",
+              "startTime": "2026-12-15T06:00:00+08:00",
+              "endTime": "2026-12-15T12:00:00+08:00",
+              "temperature": { "minC": 19, "maxC": 23 },
+              "precipitation": { "probability": 20 },
+              "weatherCode": "partly_cloudy",
+              "weatherText": "晴時多雲",
+              "fetchedAt": "2026-12-14T21:30:00+08:00"
+            },
+            {
+              "provider": "cwa",
+              "locationId": "tw-taipei-daan",
+              "startTime": "2026-12-15T12:00:00+08:00",
+              "endTime": "2026-12-15T18:00:00+08:00",
+              "temperature": { "minC": 22, "maxC": 26 },
+              "precipitation": { "probability": 10 },
+              "weatherCode": "clear",
+              "weatherText": "晴天",
+              "fetchedAt": "2026-12-14T21:30:00+08:00"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "summary": {
+          "headline": "臺北市大安區｜19–26°C｜晴時多雲，降雨機率 20%",
+          "locationLabel": "臺北市大安區",
+          "tempMinC": 19,
+          "tempMaxC": 26,
+          "maxRainProbability": 20,
+          "primaryCondition": "partly_cloudy",
+          "umbrellaRecommended": false,
+          "confidence": "medium",
+          "hasDivergence": false,
+          "advisories": [
+            "早晚稍有涼意，建議備件薄外套"
+          ],
+          "focus": {
+            "mode": "smart_day",
+            "targetDay": "tomorrow",
+            "label": "明日預報",
+            "excludedOvernight": true,
+            "segmentCount": 2
+          }
+        },
+        "segments": [
+          {
+            "startTime": "2026-12-14T21:00:00+08:00",
+            "endTime": "2026-12-15T00:00:00+08:00",
+            "tempMinC": 16,
+            "tempMaxC": 18,
+            "rainProbability": 80,
+            "condition": "rain",
+            "weatherText": "有雨",
+            "confidence": "medium"
+          },
+          {
+            "startTime": "2026-12-15T00:00:00+08:00",
+            "endTime": "2026-12-15T06:00:00+08:00",
+            "tempMinC": 13,
+            "tempMaxC": 15,
+            "rainProbability": 70,
+            "condition": "rain",
+            "weatherText": "短暫雨",
+            "confidence": "medium"
+          },
+          {
+            "startTime": "2026-12-15T06:00:00+08:00",
+            "endTime": "2026-12-15T12:00:00+08:00",
+            "tempMinC": 19,
+            "tempMaxC": 23,
+            "rainProbability": 20,
+            "condition": "partly_cloudy",
+            "weatherText": "晴時多雲",
+            "confidence": "medium"
+          },
+          {
+            "startTime": "2026-12-15T12:00:00+08:00",
+            "endTime": "2026-12-15T18:00:00+08:00",
+            "tempMinC": 22,
+            "tempMaxC": 26,
+            "rainProbability": 10,
+            "condition": "clear",
+            "weatherText": "晴天",
+            "confidence": "medium"
+          }
+        ]
+      }
+    }
+  ]
+}
