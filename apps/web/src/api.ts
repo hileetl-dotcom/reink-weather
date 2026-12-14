@@ -25,6 +25,10 @@ import {
   ProviderConfigsListResponseSchema,
   ScheduleEventSchema,
   ScheduleEventsListResponseSchema,
+  StandaloneDeployResponseSchema,
+  StandaloneDeviceStateResponseSchema,
+  StandalonePreflightResponseSchema,
+  StandaloneRestoreResponseSchema,
   SynthesizedForecastResponseSchema,
   type CreateDefaultLocationRequest,
   type CreateEinkDeviceRequest,
@@ -66,6 +70,13 @@ import {
   type LocationRef,
   type ProviderConfig,
   type ScheduleEvent,
+  type StandaloneDeployRequest,
+  type StandaloneDeployResponse,
+  type StandaloneDeviceStateResponse,
+  type StandalonePreflightRequest,
+  type StandalonePreflightResponse,
+  type StandaloneRestoreRequest,
+  type StandaloneRestoreResponse,
   type SynthesizedForecastResponse,
   type UpdateDefaultLocationRequest,
   type UpdateEinkDeviceRequest,
@@ -619,4 +630,67 @@ export function buildEinkPreviewUrl(options: EinkPreviewUrlOptions = {}): string
     t: options.cacheBuster !== undefined ? String(options.cacheBuster) : undefined,
   });
   return `/api/render/eink.png${query}`;
+}
+
+// ===== Standalone 無伺服器獨立運作模式 API（ADR-012 / SESSION-020） =====
+
+export async function runEinkDeviceStandalonePreflight(
+  id: string,
+  input: Partial<StandalonePreflightRequest> = {},
+  fetchImpl: typeof fetch = fetch,
+): Promise<StandalonePreflightResponse> {
+  return requestJson(
+    fetchImpl,
+    `/api/eink/devices/${encodeURIComponent(id)}/standalone/preflight`,
+    StandalonePreflightResponseSchema,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function fetchEinkDeviceStandaloneStatus(
+  id: string,
+  host?: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<StandaloneDeviceStateResponse> {
+  const query = buildQueryString({ host });
+  return requestJson(
+    fetchImpl,
+    `/api/eink/devices/${encodeURIComponent(id)}/standalone/status${query}`,
+    StandaloneDeviceStateResponseSchema,
+  );
+}
+
+export async function deployEinkDeviceStandalone(
+  id: string,
+  input: Partial<StandaloneDeployRequest> = {},
+  fetchImpl: typeof fetch = fetch,
+): Promise<StandaloneDeployResponse> {
+  return requestJson(
+    fetchImpl,
+    `/api/eink/devices/${encodeURIComponent(id)}/standalone/deploy`,
+    StandaloneDeployResponseSchema,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function restoreEinkDeviceStandalone(
+  id: string,
+  input: Partial<StandaloneRestoreRequest> = {},
+  fetchImpl: typeof fetch = fetch,
+): Promise<StandaloneRestoreResponse> {
+  return requestJson(
+    fetchImpl,
+    `/api/eink/devices/${encodeURIComponent(id)}/standalone/restore`,
+    StandaloneRestoreResponseSchema,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
 }

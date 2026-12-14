@@ -99,6 +99,7 @@ export function mapErrorToHttpResponse(error: unknown): MappedHttpError {
     const statusCode: ContentfulStatusCode =
       error.code === 'EINK_HOST_NOT_ALLOWED' ||
       error.code === 'EINK_INVALID_CONFIG' ||
+      error.code === 'EINK_PREFLIGHT_FAILED' ||
       error.code === 'EINK_OPERATION_NOT_SUPPORTED' ||
       error.code === 'KINDLE_HOST_NOT_ALLOWED' ||
       error.code === 'KINDLE_INVALID_CONFIG'
@@ -106,7 +107,9 @@ export function mapErrorToHttpResponse(error: unknown): MappedHttpError {
         : error.code === 'EINK_SSH_ERROR' || error.code === 'KINDLE_SSH_ERROR'
           ? 502
           : 503;
-    const details: Record<string, string> = {};
+    const details: Record<string, unknown> = {
+      ...(error.details ?? {}),
+    };
     if (error.host !== undefined) {
       details.host = error.host;
     }

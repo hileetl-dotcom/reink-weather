@@ -1055,6 +1055,26 @@ pub fn sleep_until_next(
 
         let usb_now = read_device_battery().usb_online == Some(true);
         if !allow_rtc_mem || usb_now {
+            // If woken from battery RTC deep sleep by plugging in USB power, bring Wi-Fi back
+            // online immediately so SSH / MUI dashboard restore works while charging!
+            if usb_now && wifi_down {
+                logger.log(
+                    "USB power detected during sleep; restoring Wi-Fi for SSH / remote restore access",
+                );
+                match wifi.ensure_wifi_connected(25, logger) {
+                    Ok(secs) => {
+                        logger.log(&format!(
+                            "USB awake Wi-Fi ready in {secs}s (staying awake while USB is connected)"
+                        ));
+                    }
+                    Err(err) => {
+                        logger.log(&format!(
+                            "WARNING: USB awake Wi-Fi reconnect failed ({err}); staying awake while USB is connected"
+                        ));
+                    }
+                }
+                wifi_down = false;
+            }
             let step = rem.min(2) as u64;
             thread::sleep(Duration::from_secs(step));
             continue;

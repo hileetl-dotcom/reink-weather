@@ -30,6 +30,7 @@ export type EinkControlErrorCode =
   | 'EINK_CONTROL_DISABLED'
   | 'EINK_HOST_NOT_ALLOWED'
   | 'EINK_INVALID_CONFIG'
+  | 'EINK_PREFLIGHT_FAILED'
   | 'EINK_OPERATION_NOT_SUPPORTED'
   | 'EINK_SSH_TIMEOUT'
   | 'EINK_SSH_ERROR'
@@ -43,17 +44,24 @@ export class EinkControlError extends Error {
   readonly code: EinkControlErrorCode;
   readonly host?: string;
   readonly deviceId?: string;
+  readonly details?: Record<string, unknown>;
 
   constructor(
     code: EinkControlErrorCode,
     message: string,
-    options?: { host?: string; deviceId?: string; cause?: unknown },
+    options?: {
+      host?: string;
+      deviceId?: string;
+      details?: Record<string, unknown>;
+      cause?: unknown;
+    },
   ) {
     super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
     this.name = 'EinkControlError';
     this.code = code;
     this.host = options?.host;
     this.deviceId = options?.deviceId;
+    this.details = options?.details;
   }
 }
 

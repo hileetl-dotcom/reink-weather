@@ -1091,3 +1091,233 @@ export const EinkDevicePullReportResponseSchema = KindlePullReportResponseSchema
   deviceId: z.string().min(1),
 });
 export type EinkDevicePullReportResponse = z.infer<typeof EinkDevicePullReportResponseSchema>;
+
+// ===== Standalone 無伺服器獨立運作模式契約（ADR-012 / SESSION-020） =====
+
+/** Standalone 佈署模式：trial（防變磚安全試驗模式）| production（正式常駐模式） */
+export const STANDALONE_DEPLOY_MODES = ['trial', 'production'] as const;
+export const StandaloneDeployModeSchema = z.enum(STANDALONE_DEPLOY_MODES);
+export type StandaloneDeployMode = z.infer<typeof StandaloneDeployModeSchema>;
+
+/** 環境檢測單項狀態 */
+export const STANDALONE_PREFLIGHT_STATUSES = ['pass', 'warn', 'fail'] as const;
+export const StandalonePreflightStatusSchema = z.enum(STANDALONE_PREFLIGHT_STATUSES);
+export type StandalonePreflightStatus = z.infer<typeof StandalonePreflightStatusSchema>;
+
+/** 環境檢測檢查範圍 */
+export const StandalonePreflightScopeSchema = z.enum(['host', 'device']);
+export type StandalonePreflightScope = z.infer<typeof StandalonePreflightScopeSchema>;
+
+/** 單一環境檢測項目 */
+export const StandalonePreflightCheckSchema = z.object({
+  id: z.string().min(1),
+  scope: StandalonePreflightScopeSchema,
+  label: z.string().min(1),
+  status: StandalonePreflightStatusSchema,
+  detail: z.string().min(1),
+  remediation: z.string().min(1).optional(),
+});
+export type StandalonePreflightCheck = z.infer<typeof StandalonePreflightCheckSchema>;
+
+/** 試驗模式執行報告（對應裝置端 trial-result.json） */
+export const StandaloneTrialReportSchema = z.object({
+  status: z.enum(['running', 'passed', 'failed', 'aborted']),
+  passed: z.boolean(),
+  startedAt: z.string().min(1),
+  finishedAt: z.string().min(1).nullable().optional(),
+  cyclesCompleted: z.number().int().nonnegative(),
+  cyclesSucceeded: z.number().int().nonnegative(),
+  cyclesTarget: z.number().int().positive().nullable().optional(),
+  maxDurationSeconds: z.number().int().positive().nullable().optional(),
+  rtcMemSleepCount: z.number().int().nonnegative().default(0),
+  wifiReconnectSeconds: z.array(z.number().int().nonnegative()).default([]),
+  peakRssKb: z.number().int().nonnegative().nullable().optional(),
+  exitReason: z.string().min(1),
+  lastError: z.string().nullable().optional(),
+  restored: z.boolean(),
+  profileId: z.string().min(1),
+});
+export type StandaloneTrialReport = z.infer<typeof StandaloneTrialReportSchema>;
+
+/** POST /api/eink/devices/:id/standalone/preflight 請求 */
+export const StandalonePreflightRequestSchema = z.object({
+  host: z.string().trim().min(1).optional(),
+  mode: StandaloneDeployModeSchema.default('trial'),
+  locationId: z.string().trim().min(1).optional(),
+  customLocation: z
+    .object({
+      name: z.string().trim().min(1).max(80),
+      lat: z.number().min(-90).max(90),
+      lon: z.number().min(-180).max(180),
+      countryCode: z.string().trim().min(2).max(4).optional(),
+    })
+    .optional(),
+  includeCwaApiKey: z.boolean().default(false),
+  cwaApiKey: z.string().trim().optional(),
+  installAutostart: z.boolean().optional(),
+  touchDevice: z.string().trim().min(1).optional(),
+});
+export type StandalonePreflightRequest = z.infer<typeof StandalonePreflightRequestSchema>;
+
+/** POST /api/eink/devices/:id/standalone/preflight 回應 */
+export const StandalonePreflightResponseSchema = z.object({
+  ok: z.literal(true),
+  ready: z.boolean(),
+  deviceId: z.string().min(1),
+  driver: EinkDeviceDriverTypeSchema,
+  host: z.string().min(1),
+  mode: StandaloneDeployModeSchema,
+  checks: z.array(StandalonePreflightCheckSchema),
+  summary: z.object({
+    passCount: z.number().int().nonnegative(),
+    warnCount: z.number().int().nonnegative(),
+    failCount: z.number().int().nonnegative(),
+  }),
+  hostInfo: z.object({
+    binaryPath: z.string().min(1),
+    binarySizeBytes: z.number().int().nonnegative().optional(),
+    cwaKeyConfiguredOnServer: z.boolean(),
+    resolvedLocationName: z.string().optional(),
+  }),
+  deviceInfo: z.object({
+    arch: z.string().optional(),
+    fbinkVersion: z.string().optional(),
+    fbinkImageSupport: z.boolean().optional(),
+    rootfsFreeMb: z.number().nonnegative().optional(),
+    onboardFreeMb: z.number().nonnegative().optional(),
+    wifiModule: z.string().optional(),
+    standaloneRunning: z.boolean().optional(),
+    pullRunning: z.boolean().optional(),
+    autostartInstalled: z.boolean().optional(),
+    trialReport: StandaloneTrialReportSchema.optional(),
+  }),
+  checkedAt: z.string().min(1),
+});
+export type StandalonePreflightResponse = z.infer<typeof StandalonePreflightResponseSchema>;
+
+/** GET /api/eink/devices/:id/standalone/status 回應 */
+export const StandaloneDeviceStateResponseSchema = z.object({
+  ok: z.literal(true),
+  deviceId: z.string().min(1),
+  driver: EinkDeviceDriverTypeSchema,
+  host: z.string().min(1),
+  installed: z.boolean(),
+  binaryPath: z.string().min(1),
+  running: z.boolean(),
+  pid: z.number().int().positive().optional(),
+  autostartInstalled: z.boolean(),
+  hasConfig: z.boolean(),
+  hasCwaApiKey: z.boolean(),
+  configuredLocationName: z.string().optional(),
+  configuredOrientation: EinkOrientationSchema.optional(),
+  cwaKeyConfiguredOnServer: z.boolean(),
+  trialReport: StandaloneTrialReportSchema.optional(),
+  recentLogs: z.array(z.string()).default([]),
+  checkedAt: z.string().min(1),
+});
+export type StandaloneDeviceStateResponse = z.infer<typeof StandaloneDeviceStateResponseSchema>;
+
+/** POST /api/eink/devices/:id/standalone/deploy 請求 */
+export const StandaloneDeployRequestSchema = z.object({
+  host: z.string().trim().min(1).optional(),
+  /** 預設為防變磚安全試驗模式（trial）；確認穩定後再選 production */
+  mode: StandaloneDeployModeSchema.default('trial'),
+  locationId: z.string().trim().min(1).optional(),
+  customLocation: z
+    .object({
+      name: z.string().trim().min(1).max(80),
+      lat: z.number().min(-90).max(90),
+      lon: z.number().min(-180).max(180),
+      countryCode: z.string().trim().min(2).max(4).optional(),
+    })
+    .optional(),
+  orientation: EinkOrientationSchema.optional(),
+  hours: z.number().int().min(1).max(72).optional(),
+  refreshIntervalSeconds: z.number().int().min(60).max(86400).optional(),
+  nightSleepEnabled: z.boolean().optional(),
+  nightStartHour: z.number().int().min(0).max(23).optional(),
+  nightEndHour: z.number().int().min(0).max(23).optional(),
+  frontlight: z.number().int().min(0).max(100).nullable().optional(),
+  warmth: z.number().int().min(0).max(10).nullable().optional(),
+  includeCwaApiKey: z.boolean().default(false),
+  cwaApiKey: z.string().trim().optional(),
+  /** 僅於 production 模式生效；trial 模式強制為 false 以防止變磚 */
+  installAutostart: z.boolean().default(true),
+  /** 佈署完成後立即在裝置背景啟動（預設 true） */
+  startImmediately: z.boolean().default(true),
+  /** 立即啟動時是否先顯示 30 秒防誤觸緩衝頁（預設 false，直接進天氣；trial 預設 false 或可選開啟） */
+  showBootGuardOnStart: z.boolean().default(false),
+  /** 試驗模式固定輪數上限（預設 2 輪，完成至少一次 RTC 深度休眠喚醒＋冷重連驗證後自動還原） */
+  trialMaxCycles: z.number().int().min(1).max(20).default(2),
+  /** 試驗模式牆上時間上限（秒，預設 600 秒 = 10 分鐘，含休眠時間，時間到必定自動還原） */
+  trialMaxDurationSeconds: z.number().int().min(60).max(3600).default(600),
+  /** 試驗模式每輪休眠間隔（秒，預設 30 秒，方便 2 分鐘內完成雙輪 RTC 實測） */
+  trialIntervalSeconds: z.number().int().min(15).max(1800).default(30),
+  /** 進階選項：略過 preflight 強制佈署（預設 false） */
+  skipPreflight: z.boolean().default(false),
+  /** 進階選項：冷開機倒數秒數（預設 30 秒） */
+  bootGuardCountdownSeconds: z.number().int().min(5).max(120).optional(),
+  /** 進階選項：觸控裝置路徑（預設 /dev/input/event1） */
+  touchDevice: z.string().trim().min(1).optional(),
+});
+export type StandaloneDeployRequest = z.infer<typeof StandaloneDeployRequestSchema>;
+
+/** 佈署單一步驟摘要 */
+export const StandaloneDeployStepSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  status: z.enum(['ok', 'skipped']),
+  detail: z.string().min(1),
+});
+export type StandaloneDeployStep = z.infer<typeof StandaloneDeployStepSchema>;
+
+/** POST /api/eink/devices/:id/standalone/deploy 回應 */
+export const StandaloneDeployResponseSchema = z.object({
+  ok: z.literal(true),
+  deviceId: z.string().min(1),
+  driver: EinkDeviceDriverTypeSchema,
+  host: z.string().min(1),
+  mode: StandaloneDeployModeSchema,
+  locationName: z.string().min(1),
+  cwaEnabled: z.boolean(),
+  autostartInstalled: z.boolean(),
+  started: z.boolean(),
+  trialGuard: z
+    .object({
+      maxCycles: z.number().int().positive(),
+      maxDurationSeconds: z.number().int().positive(),
+      intervalSeconds: z.number().int().positive(),
+      autostartDisabledForSafety: z.literal(true),
+      autoRestoreGuaranteed: z.literal(true),
+    })
+    .optional(),
+  steps: z.array(StandaloneDeployStepSchema),
+  preflight: StandalonePreflightResponseSchema.optional(),
+  message: z.string().min(1),
+  deployedAt: z.string().min(1),
+});
+export type StandaloneDeployResponse = z.infer<typeof StandaloneDeployResponseSchema>;
+
+/** POST /api/eink/devices/:id/standalone/restore 請求 */
+export const StandaloneRestoreRequestSchema = z.object({
+  host: z.string().trim().min(1).optional(),
+  /** 是否連同 config.json 整個刪除（false 時仍會抹除 CWA_API_KEY 並移除 udev 自啟） */
+  wipeConfig: z.boolean().default(false),
+  reason: z.string().trim().min(1).max(64).default('dashboard_restore'),
+});
+export type StandaloneRestoreRequest = z.infer<typeof StandaloneRestoreRequestSchema>;
+
+/** POST /api/eink/devices/:id/standalone/restore 回應 */
+export const StandaloneRestoreResponseSchema = z.object({
+  ok: z.literal(true),
+  deviceId: z.string().min(1),
+  driver: EinkDeviceDriverTypeSchema,
+  host: z.string().min(1),
+  autostartRemoved: z.boolean(),
+  apiKeyWiped: z.boolean(),
+  configDeleted: z.boolean(),
+  hotRestored: z.boolean(),
+  message: z.string().min(1),
+  restoredAt: z.string().min(1),
+});
+export type StandaloneRestoreResponse = z.infer<typeof StandaloneRestoreResponseSchema>;

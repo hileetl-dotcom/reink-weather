@@ -63,12 +63,16 @@ struct CliArgs {
     no_fbink: bool,
     countdown_remaining: Option<u32>,
     hold_progress_secs: f64,
-    // Slice 3 daemon / lifecycle options
+    // Slice 3/4 daemon / lifecycle / safe trial options
     cold_boot: bool,
     keep_gui: bool,
     no_rtc_mem: bool,
     interval_override_secs: Option<u32>,
     max_cycles: Option<u32>,
+    max_duration_secs: Option<u32>,
+    max_consecutive_failures: Option<u32>,
+    trial_mode: bool,
+    trial_report_path: Option<PathBuf>,
     restore_on_exit: bool,
     execute_restore: bool,
     wipe_config: bool,
@@ -101,7 +105,11 @@ fn print_usage() {
          \t--no-rtc-mem                   Stay awake instead of suspending to /sys/power/state=mem\n\
          \t--interval <secs>              Override refresh interval in --daemon mode (min 15s)\n\
          \t--max-cycles <n>               Stop --daemon cleanly after N weather cycles\n\
-         \t--no-restore-on-exit           Do not hot-restore nickel on --max-cycles or SIGTERM exit\n\
+         \t--max-duration <secs>          Stop --daemon cleanly after N wall-clock seconds (includes RTC sleep)\n\
+         \t--max-failures <n>             Stop --daemon cleanly after N consecutive failures\n\
+         \t--trial                        Anti-brick safe trial mode (no udev autostart, bounded cycles/duration, guaranteed restore & trial-result.json)\n\
+         \t--trial-report <path>          Override trial-result.json output path\n\
+         \t--no-restore-on-exit           Do not hot-restore nickel on --max-cycles or SIGTERM exit (ignored in --trial)\n\
          \t--execute-restore              Actually run safe restore if triggered during --boot-guard-only\n\
          \t--wipe-config                  Delete entire config.json (not just CWA_API_KEY) during --restore\n\
          \t--reason <text>                Reason tag recorded during --restore (default: manual_restore)\n\
@@ -143,6 +151,10 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut no_rtc_mem = false;
     let mut interval_override_secs = None;
     let mut max_cycles = None;
+    let mut max_duration_secs = None;
+    let mut max_consecutive_failures = None;
+    let mut trial_mode = false;
+    let mut trial_report_path = None;
     let mut restore_on_exit = true;
     let mut execute_restore = false;
     let mut wipe_config = false;
@@ -212,6 +224,31 @@ fn parse_args() -> Result<CliArgs, String> {
                     val.parse::<u32>()
                         .map_err(|_| format!("Invalid --max-cycles value: \"{val}\""))?,
                 );
+            }
+            "--max-duration" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--max-duration requires seconds".to_string())?;
+                max_duration_secs = Some(
+                    val.parse::<u32>()
+                        .map_err(|_| format!("Invalid --max-duration value: \"{val}\""))?,
+                );
+            }
+            "--max-failures" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--max-failures requires an integer".to_string())?;
+                max_consecutive_failures = Some(
+                    val.parse::<u32>()
+                        .map_err(|_| format!("Invalid --max-failures value: \"{val}\""))?,
+                );
+            }
+            "--trial" => trial_mode = true,
+            "--trial-report" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--trial-report requires a file path".to_string())?;
+                trial_report_path = Some(PathBuf::from(val));
             }
             "--no-restore-on-exit" => restore_on_exit = false,
             "--execute-restore" => execute_restore = true,
@@ -317,6 +354,10 @@ fn parse_args() -> Result<CliArgs, String> {
         no_rtc_mem,
         interval_override_secs,
         max_cycles,
+        max_duration_secs,
+        max_consecutive_failures,
+        trial_mode,
+        trial_report_path,
         restore_on_exit,
         execute_restore,
         wipe_config,
@@ -671,6 +712,10 @@ fn run() -> Result<(), String> {
                 no_rtc_mem: args.no_rtc_mem,
                 interval_override_secs: args.interval_override_secs,
                 max_cycles: args.max_cycles,
+                max_duration_secs: args.max_duration_secs,
+                max_consecutive_failures: args.max_consecutive_failures,
+                trial_mode: args.trial_mode,
+                trial_report_path: args.trial_report_path.clone(),
                 restore_on_exit: args.restore_on_exit,
                 log_path: args.log_path.clone(),
                 echo_stderr: true,
@@ -684,6 +729,7 @@ fn run() -> Result<(), String> {
             if args.json_output {
                 let payload = serde_json::json!({
                     "ok": true,
+                    "version": env!("CARGO_PKG_VERSION"),
                     "location": config.location.name,
                     "openMeteoEnabled": config.providers.open_meteo.enabled,
                     "cwaActive": cwa_active,

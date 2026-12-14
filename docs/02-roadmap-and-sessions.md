@@ -1,6 +1,6 @@
 # 階段里程碑與多 Session 分工規劃
 
-> 狀態：`v1.10`  
+> 狀態：`v1.11`  
 > 最後更新：2026-12-14
 
 ---
@@ -157,11 +157,19 @@
   - **非侵入式 `udev` 冷開機自啟（`devices/eink-standalone/udev/`）**：新增 `99-reink-standalone.rules`（`KERNEL=="loop0", ACTION=="add", ENV{STARTUP}!="1"`，零修改 `/etc/init.d/rcS`）與 `reink-standalone-boot.sh`（原子鎖防重入、背景 fork、優先檢查 `.kobo/reink-restore`），並擴充 CLI 支援 `--daemon`、`--cold-boot`、`--boot-guard-only`、`--probe-touch`、`--restore`、`--install-autostart`、`--uninstall-autostart`。
   - **驗證與 Clara 2E 實機全項驗收**：全倉 TS 測試 **175/175**、Rust 測試 **25/25** 通過，ARMv7 靜態執行檔 **`3.1 MB`**（零警告）；於實體 **Kobo Clara 2E（FW 4.38.23852）**全數通過：`.kobo/reink-restore` 逃生門＋金鑰抹除、純電池 2 輪端到端 RTC 深度休眠（`RTC_WAKE rc=0 slept=20s` 誤差 0 秒、冷重連 8s、峰值記憶體 `19.6 MiB`）、30 秒緩衝實體觸控「立即進入」與「長按 3 秒還原」＋熱恢復後 Wi-Fi 自動重連，以及真實 `reboot` 冷開機 `udev` 自動接管與安全退出，詳見 `docs/handoff/SESSION-019-standalone-kobo-rtc-evdev-udev.md`。
 
-### Session 020（規劃中）：Standalone 一鍵佈署閉環（CLI + MUI 後台整合）（Slice 4）
-- **目標**：
-  - 開啟 `KoboDriver` 的 `canStandaloneDeploy`，實作後端 `/api/eink/devices/:id/standalone/{deploy,restore}` 與 CLI 佈署工具（SSH 推送 ARMv7 執行檔、字型、`config.json`、`udev` 規則）。
-  - 於 MUI 後台 `EinkDevicesView` 新增 Standalone 設定、一鍵佈署與安全還原（含金鑰清除）介面。
-- **完成條件**：可自 MUI 後台一鍵佈署至 Clara 2E → 拔線獨立運作 → 一鍵或長按安全還原回原廠閱讀介面。
+### Session 020（已完成）：Standalone 一鍵佈署閉環（雙端環境檢測 + 防變磚安全試驗模式 + CLI + MUI 後台整合）（Slice 4）
+- **產出**：
+  - **Rust 防變磚安全試驗模式（`devices/eink-standalone`）**：
+    - 新增 `--trial`、`--max-duration <secs>`（採 `Utc::now()` 牆上時間上限，將 RTC `mem` 深度休眠納入計時並自動截斷剩餘休眠秒數）、`--max-failures <n>` 與 `--trial-report <path>`（產出結構化 `trial-result.json`）。
+    - 試驗模式下強制確認無 `udev` 自啟規則、強制結束時熱恢復原廠介面（忽略 `--no-restore-on-exit`），並在頁尾顯示 `Trial` 識別字，確保未知 Kobo 機型測試零變磚風險。
+  - **共享契約與能力旗標（`@weather/shared`）**：開啟 `KoboDriver` 之 `canStandaloneDeploy: true`，新增 `StandaloneDeployMode`（`trial | production`）、`StandalonePreflightResponse`、`StandaloneTrialReport`、`StandaloneDeviceStateResponse`、`StandaloneDeployResponse` 與 `StandaloneRestoreResponse` 等完整 Zod Schema。
+  - **後端一鍵佈署服務與 REST API（`apps/api`）**：
+    - 新增 `StandaloneDeployService` 與四個端點：`POST /api/eink/devices/:id/standalone/preflight`、`GET /api/eink/devices/:id/standalone/status`、`POST /api/eink/devices/:id/standalone/deploy`、`POST /api/eink/devices/:id/standalone/restore`。
+    - 實作雙端唯讀環境檢測（Host：32-bit ARMv7 ELF 標頭驗證、繁體字型子集、`udev` 範本、地區座標／CWA Dataset 解析、金鑰檢核；Device：SSH 免密碼與 `initial_ssh_setup.sh` 指令轉發偵測、root、`uname -m`、`FBInk -v` `Image=Yes`、`/usr/local` 與 `/mnt/onboard` 可寫性與剩餘空間、RTC `wakealarm`/`mem`、`/dev/ntx_io` 與 `wpa_supplicant.conf`、`/dev/input/event1`、`udev` 目錄與衝突程序）。
+    - 一鍵佈署支援 SHA256 去重免重傳、推送後遠端實機 `--check-config` 自檢（失敗即中止，絕不先寫 `udev`）、`trial` 模式硬性禁止安裝 `udev` 並啟動有限輪數＋牆上時間自動還原循環；`restore` 同步移除 `udev`、抹除 `CWA_API_KEY` 並熱恢復原廠介面與 Wi-Fi。
+  - **CLI 一鍵佈署工具（`scripts/standalone.mjs`）**：新增 `pnpm standalone:{build,preflight,deploy,status,restore}`，共用 `StandaloneDeployService`，預設 `--mode trial`，支援 `--build` 自動交叉編譯 ARMv7、`--location`／`--lat --lon`、`--include-cwa-key` 與 `--json`。
+  - **MUI 後台整合（`apps/web`）**：新增 `EinkStandalonePanel` 嵌入 `EinkDevicesView`（依 `canStandaloneDeploy` 動態呈現），提供雙端環境檢測報告卡片、防變磚試驗模式／正式常駐模式切換（未通過試驗切換正式模式時顯示警告並需明確確認）、裝置試驗報告橫幅、地區／排程／金鑰設定、一鍵佈署步驟摘要與安全還原確認對話框。
+  - **驗證與 Clara 2E 實機閉環驗收**：全倉 TS 測試 **184/184**、Rust 測試 **27/27**、型別檢查、建置與 ARMv7 靜態交叉編譯全數通過；完成實體 **Kobo Clara 2E（純電池）**端到端閉環（雙端環境檢測 13/13 & 14/14 全綠含 `FBInk v1.25.0 Image=Yes` → 2 輪安全試驗模式 `RTC_WAKE rc=0 slept=20s` / `wifi=8s` / `rss=19.7 MiB` 自動熱恢復並寫入 `trial-result.json` → 正式模式 SHA256 去重佈署＋`udev` 安裝 → 安全還原抹除金鑰與 `udev`），並修正無觸控備援提示（明確說明 `nickel` 停用時插 USB 不會掛載磁碟機，改以插電喚醒／Wi-Fi 後台或 SSH 還原），詳見 `docs/handoff/SESSION-020-standalone-deploy-cli-and-mui.md`。
 
 ### Session 021+（後續維護與選配擴充）
 - Docker Compose 打包（API + SQLite Volume + Web）與輕量中文字型最佳化

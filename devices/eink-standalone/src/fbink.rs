@@ -18,9 +18,17 @@ fn read_trimmed(path: &str) -> Option<String> {
 }
 
 fn parse_online_flag(raw: Option<String>) -> Option<bool> {
-    match raw.as_deref() {
-        Some("1") => Some(true),
-        Some("0") => Some(false),
+    let trimmed = raw?.trim().to_string();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Kobo Rohm bd71827-power PMIC reports "2" (not "1") when USB/AC is plugged in!
+    if let Ok(val) = trimmed.parse::<i32>() {
+        return Some(val > 0);
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "true" | "yes" | "online" => Some(true),
+        "false" | "no" | "offline" => Some(false),
         _ => None,
     }
 }
@@ -34,14 +42,26 @@ pub fn read_device_battery() -> DeviceBatteryInfo {
 
     let usb_online_raw = parse_online_flag(read_trimmed("/sys/class/power_supply/usb/online"));
     let ac_online_raw = parse_online_flag(read_trimmed("/sys/class/power_supply/ac/online"));
-    let any_power_online = match (usb_online_raw, ac_online_raw) {
-        (Some(true), _) | (_, Some(true)) => Some(true),
-        (Some(false), Some(false)) => Some(false),
-        _ => usb_online_raw,
-    };
-
     let status = read_trimmed("/sys/class/power_supply/battery/status")
         .map(|s| s.to_ascii_lowercase());
+    let any_power_online = match (usb_online_raw, ac_online_raw) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => {
+            if status.as_deref() == Some("charging") {
+                Some(true)
+            } else {
+                Some(false)
+            }
+        }
+        _ => {
+            if status.as_deref() == Some("charging") {
+                Some(true)
+            } else {
+                usb_online_raw.or(ac_online_raw)
+            }
+        }
+    };
+
     let is_charging = match status.as_deref() {
         Some("charging") => Some(true),
         Some("full") if any_power_online == Some(true) => Some(true),
@@ -153,4 +173,19 @@ pub fn show_fbink_footer_message(fbink_bin: &str, message: &str) {
     let _ = Command::new(bin_path)
         .args(["-q", "-x", "1", "-y", "-1", message])
         .output();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_online_flag;
+
+    #[test]
+    fn parses_kobo_bd71827_power_online_values() {
+        assert_eq!(parse_online_flag(Some("0".to_string())), Some(false));
+        assert_eq!(parse_online_flag(Some("1".to_string())), Some(true));
+        // Kobo Clara 2E bd71827-power PMIC outputs "2" when USB/AC is plugged in
+        assert_eq!(parse_online_flag(Some("2".to_string())), Some(true));
+        assert_eq!(parse_online_flag(Some(" 2\n".to_string())), Some(true));
+        assert_eq!(parse_online_flag(None), None);
+    }
 }

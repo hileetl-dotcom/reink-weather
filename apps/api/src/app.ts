@@ -32,6 +32,9 @@ import {
   KindlePullStopRequestSchema,
   KindlePushRequestSchema,
   KindleRestoreRequestSchema,
+  StandaloneDeployRequestSchema,
+  StandalonePreflightRequestSchema,
+  StandaloneRestoreRequestSchema,
   SummaryModeSchema,
   TAIWAN_COUNTIES,
   TAIWAN_LOCATIONS,
@@ -984,6 +987,35 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       throw new ApiError(400, 'VALIDATION_ERROR', parsed.error.message);
     }
     return c.json(einkDeviceController.recordDevicePullReport(id, parsed.data));
+  });
+
+  // Standalone 無伺服器獨立運作模式（ADR-012 / SESSION-020）
+  app.post('/api/eink/devices/:id/standalone/preflight', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseOptionalJsonBody(c, StandalonePreflightRequestSchema);
+    const result = await einkDeviceController.preflightDeviceStandalone(id, body);
+    return c.json(result);
+  });
+
+  app.get('/api/eink/devices/:id/standalone/status', async (c) => {
+    const id = c.req.param('id');
+    const host = c.req.query('host') || undefined;
+    const result = await einkDeviceController.getDeviceStandaloneState(id, host);
+    return c.json(result);
+  });
+
+  app.post('/api/eink/devices/:id/standalone/deploy', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseOptionalJsonBody(c, StandaloneDeployRequestSchema);
+    const result = await einkDeviceController.deployDeviceStandalone(id, body);
+    return c.json(result);
+  });
+
+  app.post('/api/eink/devices/:id/standalone/restore', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseOptionalJsonBody(c, StandaloneRestoreRequestSchema);
+    const result = await einkDeviceController.restoreDeviceStandalone(id, body);
+    return c.json(result);
   });
 
   // Kindle 遠端控制與設定端點（100% 向後相容，代理至預設 Kindle 裝置）

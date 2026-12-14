@@ -373,7 +373,7 @@ fn render_landscape_boot_guard(opts: &BootGuardRenderOptions) -> String {
             .to_string(),
     );
     parts.push(format!(
-        r##"<text x="88" y="1153" font-family="{ff}" font-size="25" font-weight="700" fill="#111111">無觸控備援逃生門：USB 掛載後於根目錄建立 {} 並重開機，即自動還原原廠介面</text>"##,
+        r##"<text x="88" y="1153" font-family="{ff}" font-size="25" font-weight="700" fill="#111111">無觸控備援：插電或連網後由後台／SSH 還原，或經 SSH 建立 {} 觸發自動還原</text>"##,
         escape_xml(&short_flag)
     ));
 
@@ -537,11 +537,11 @@ fn render_portrait_boot_guard(opts: &BootGuardRenderOptions) -> String {
             .to_string(),
     );
     parts.push(format!(
-        r##"<text x="88" y="1542" font-family="{ff}" font-size="24" font-weight="700" fill="#111111">無觸控備援逃生門：USB 掛載後建立 {}</text>"##,
+        r##"<text x="88" y="1542" font-family="{ff}" font-size="24" font-weight="700" fill="#111111">無觸控備援：透過後台／SSH 還原或建立 {}</text>"##,
         escape_xml(&short_flag)
     ));
     parts.push(format!(
-        r##"<text x="88" y="1580" font-family="{ff}" font-size="22" font-weight="500" fill="#444444">重新開機偵測到該檔案即自動停用自啟並還原原廠閱讀介面</text>"##
+        r##"<text x="88" y="1580" font-family="{ff}" font-size="22" font-weight="500" fill="#444444">插電喚醒後執行遠端還原，或偵測該旗標檔即自動恢復原廠介面</text>"##
     ));
 
     parts.join("\n")

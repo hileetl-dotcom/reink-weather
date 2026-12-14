@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 
 use crate::config::StandaloneConfig;
 use crate::evdev::{BootGuardTouchMachine, TouchCalibration, TouchDecision, probe_fbink_env};
@@ -15,8 +16,9 @@ use crate::http::HttpClient;
 use crate::kobo::{
     AgentLogger, DEFAULT_LOG_FILE, DEFAULT_PID_FILE, DEFAULT_STOP_FILE, SleepOutcome,
     WifiController, acquire_pid_file, backup_nickel_env, backup_wpa_cmdline, check_escape_hatch,
-    clear_wakealarm, hot_restore_kobo_ui, install_signal_handlers, is_termination_requested,
-    perform_safe_restore, remove_pid_file, sleep_until_next, stop_kobo_ui,
+    clear_wakealarm, disable_udev_autostart, hot_restore_kobo_ui, install_signal_handlers,
+    is_termination_requested, perform_safe_restore, remove_pid_file, sleep_until_next,
+    stop_kobo_ui,
 };
 use crate::model::{ProviderFetchOutcome, SummaryMode, SynthesizedForecastResponse};
 use crate::providers::fetch_all_providers;
@@ -33,6 +35,72 @@ use crate::synthesis::{SynthesisEngineOptions, SynthesizeInput, synthesize_forec
 const TMP_WEATHER_PNG: &str = "/tmp/reink-standalone-weather.png";
 const TMP_BOOT_GUARD_PNG: &str = "/tmp/reink-standalone-boot-guard.png";
 const MAX_FETCH_ATTEMPTS: u32 = 3;
+pub const DEFAULT_TRIAL_REPORT_FILE: &str = "/mnt/onboard/.adds/reink-weather/trial-result.json";
+pub const DEFAULT_TRIAL_MAX_CYCLES: u32 = 2;
+pub const DEFAULT_TRIAL_MAX_DURATION_SECS: u32 = 600;
+pub const DEFAULT_TRIAL_MAX_CONSECUTIVE_FAILURES: u32 = 2;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrialReport {
+    pub status: String,
+    pub passed: bool,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub cycles_completed: u32,
+    pub cycles_succeeded: u32,
+    pub cycles_target: Option<u32>,
+    pub max_duration_seconds: Option<u32>,
+    pub rtc_mem_sleep_count: u32,
+    pub wifi_reconnect_seconds: Vec<u32>,
+    pub peak_rss_kb: Option<u64>,
+    pub exit_reason: String,
+    pub last_error: Option<String>,
+    pub restored: bool,
+    pub profile_id: String,
+}
+
+/// Clamp planned sleep duration against a wall-clock deadline (using `Utc::now()` so
+/// hardware RTC `mem` deep sleep duration counts toward the trial time limit).
+/// Returns `None` when the deadline has been reached (or < 5s remain).
+pub fn compute_clamped_sleep_seconds(
+    planned_sleep_secs: u32,
+    started_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+    max_duration_secs: Option<u32>,
+) -> Option<u32> {
+    match max_duration_secs {
+        None => Some(planned_sleep_secs.max(15)),
+        Some(limit) => {
+            let elapsed = (now - started_at).num_seconds().max(0) as u64;
+            let limit_u64 = limit as u64;
+            if elapsed >= limit_u64 {
+                return None;
+            }
+            let remaining = (limit_u64 - elapsed) as u32;
+            if remaining < 5 {
+                return None;
+            }
+            Some(planned_sleep_secs.min(remaining).max(5))
+        }
+    }
+}
+
+pub fn write_trial_report(path: &Path, report: &TrialReport) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create \"{}\": {e}", parent.display()))?;
+        }
+    }
+    let json = serde_json::to_string_pretty(report)
+        .map_err(|e| format!("Failed to serialize trial report: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, format!("{json}\n"))
+        .map_err(|e| format!("Failed to write temp trial report: {e}"))?;
+    fs::rename(&tmp, path)
+        .map_err(|e| format!("Failed to commit trial report \"{}\": {e}", path.display()))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BootGuardOutcome {
@@ -413,9 +481,86 @@ pub struct DaemonOptions {
     pub no_rtc_mem: bool,
     pub interval_override_secs: Option<u32>,
     pub max_cycles: Option<u32>,
+    pub max_duration_secs: Option<u32>,
+    pub max_consecutive_failures: Option<u32>,
+    pub trial_mode: bool,
+    pub trial_report_path: Option<PathBuf>,
     pub restore_on_exit: bool,
     pub log_path: Option<PathBuf>,
     pub echo_stderr: bool,
+}
+
+struct TrialTracker {
+    report_path: PathBuf,
+    report: TrialReport,
+}
+
+impl TrialTracker {
+    fn new(
+        report_path: PathBuf,
+        started_at: DateTime<Utc>,
+        cycles_target: Option<u32>,
+        max_duration_seconds: Option<u32>,
+        profile_id: String,
+    ) -> Self {
+        let report = TrialReport {
+            status: "running".to_string(),
+            passed: false,
+            started_at: started_at.to_rfc3339(),
+            finished_at: None,
+            cycles_completed: 0,
+            cycles_succeeded: 0,
+            cycles_target,
+            max_duration_seconds,
+            rtc_mem_sleep_count: 0,
+            wifi_reconnect_seconds: Vec::new(),
+            peak_rss_kb: None,
+            exit_reason: "running".to_string(),
+            last_error: None,
+            restored: false,
+            profile_id,
+        };
+        Self {
+            report_path,
+            report,
+        }
+    }
+
+    fn flush(&self, logger: &AgentLogger) {
+        if let Err(err) = write_trial_report(&self.report_path, &self.report) {
+            logger.log(&format!("WARNING: {err}"));
+        }
+    }
+
+    fn finalize(&mut self, exit_reason: &str, restored: bool, logger: &AgentLogger) {
+        self.report.finished_at = Some(Utc::now().to_rfc3339());
+        self.report.exit_reason = exit_reason.to_string();
+        self.report.restored = restored;
+        self.report.peak_rss_kb = read_peak_rss_kb().or(self.report.peak_rss_kb);
+
+        let met_cycles = match self.report.cycles_target {
+            Some(target) if target > 0 => self.report.cycles_succeeded >= target,
+            _ => self.report.cycles_succeeded >= 1,
+        };
+        let clean_exit = matches!(exit_reason, "max_cycles" | "max_duration");
+        let passed = self.report.cycles_succeeded >= 1
+            && self.report.last_error.is_none()
+            && (met_cycles || (exit_reason == "max_duration" && clean_exit));
+
+        self.report.passed = passed;
+        self.report.status = if passed {
+            "passed".to_string()
+        } else if matches!(
+            exit_reason,
+            "boot_guard_long_press" | "restore_flag" | "stop_file" | "signal"
+        ) {
+            "aborted".to_string()
+        } else {
+            "failed".to_string()
+        };
+
+        self.flush(logger);
+    }
 }
 
 fn finish_non_destructive_stop(
@@ -449,8 +594,47 @@ fn finish_non_destructive_stop(
 /// Full ADR-012 Standalone daemon lifecycle:
 /// escape-flag check -> sickel-first UI stop -> optional 30s cold-boot guard ->
 /// silent weather fetch/render/FBInk + hardware RTC `mem` deep sleep loop.
+/// When `trial_mode` is enabled, guarantees anti-brick safety:
+/// removes any udev autostart rule, enforces bounded cycles + wall-clock max duration,
+/// always hot-restores native UI on exit, and writes `trial-result.json`.
 pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
     install_signal_handlers();
+
+    let started_at_utc = Utc::now();
+    let effective_restore_on_exit = if opts.trial_mode {
+        true
+    } else {
+        opts.restore_on_exit
+    };
+    let effective_max_cycles = if opts.trial_mode && opts.max_cycles.is_none() && opts.max_duration_secs.is_none() {
+        Some(DEFAULT_TRIAL_MAX_CYCLES)
+    } else {
+        opts.max_cycles
+    };
+    let effective_max_duration_secs = if opts.trial_mode && opts.max_duration_secs.is_none() {
+        Some(DEFAULT_TRIAL_MAX_DURATION_SECS)
+    } else {
+        opts.max_duration_secs
+    };
+    let effective_max_failures = if opts.trial_mode && opts.max_consecutive_failures.is_none() {
+        Some(DEFAULT_TRIAL_MAX_CONSECUTIVE_FAILURES)
+    } else {
+        opts.max_consecutive_failures
+    };
+
+    let mut trial_tracker = if opts.trial_mode || opts.trial_report_path.is_some() {
+        Some(TrialTracker::new(
+            opts.trial_report_path
+                .clone()
+                .unwrap_or_else(|| PathBuf::from(DEFAULT_TRIAL_REPORT_FILE)),
+            started_at_utc,
+            effective_max_cycles,
+            effective_max_duration_secs,
+            opts.config.device.profile_id.clone(),
+        ))
+    } else {
+        None
+    };
 
     let logger = AgentLogger::new(
         opts.log_path
@@ -463,20 +647,39 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
 
     acquire_pid_file(Path::new(DEFAULT_PID_FILE), &logger);
 
+    // Anti-brick guarantee for trial mode: ensure udev autostart rule is NOT present
+    if opts.trial_mode {
+        match disable_udev_autostart(Path::new(&opts.config.boot_guard.udev_rule_path)) {
+            Ok(true) => logger.log("TRIAL_MODE: removed existing udev autostart rule for safety"),
+            Ok(false) => {}
+            Err(err) => logger.log(&format!("WARNING: TRIAL_MODE failed to check udev rule: {err}")),
+        }
+    }
+
+    if let Some(ref tracker) = trial_tracker {
+        tracker.flush(&logger);
+    }
+
     let restore_flag_path = PathBuf::from(&opts.config.boot_guard.restore_flag_path);
     let stop_file_path = PathBuf::from(DEFAULT_STOP_FILE);
 
     logger.log(&format!(
-        "=== REINK STANDALONE DAEMON START (pid={}, cold_boot={}, keep_gui={}, max_cycles={:?}, interval_override={:?}) ===",
+        "=== REINK STANDALONE DAEMON START (pid={}, trial={}, cold_boot={}, keep_gui={}, max_cycles={:?}, max_duration={:?}s, max_failures={:?}, interval_override={:?}) ===",
         std::process::id(),
+        opts.trial_mode,
         opts.cold_boot,
         opts.keep_gui,
-        opts.max_cycles,
+        effective_max_cycles,
+        effective_max_duration_secs,
+        effective_max_failures,
         opts.interval_override_secs
     ));
 
     // Immediate escape check before modifying Kobo UI
     if restore_flag_path.exists() {
+        if let Some(ref mut tracker) = trial_tracker {
+            tracker.finalize("restore_flag", !opts.keep_gui, &logger);
+        }
         perform_safe_restore(
             &opts.config_path,
             Some(&opts.config),
@@ -524,6 +727,9 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
             &logger,
         )? {
             BootGuardOutcome::RestoreLongPress => {
+                if let Some(ref mut tracker) = trial_tracker {
+                    tracker.finalize("boot_guard_long_press", !opts.keep_gui, &logger);
+                }
                 perform_safe_restore(
                     &opts.config_path,
                     Some(&opts.config),
@@ -536,6 +742,9 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                 return Ok(());
             }
             BootGuardOutcome::RestoreFlag { reason } => {
+                if let Some(ref mut tracker) = trial_tracker {
+                    tracker.finalize(&reason, !opts.keep_gui && effective_restore_on_exit, &logger);
+                }
                 if reason == "restore_flag" {
                     perform_safe_restore(
                         &opts.config_path,
@@ -551,7 +760,7 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                         &opts.config,
                         &mut wifi,
                         opts.keep_gui,
-                        opts.restore_on_exit,
+                        effective_restore_on_exit,
                         &reason,
                         &logger,
                     );
@@ -559,11 +768,14 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                 return Ok(());
             }
             BootGuardOutcome::Interrupted => {
+                if let Some(ref mut tracker) = trial_tracker {
+                    tracker.finalize("signal", !opts.keep_gui && effective_restore_on_exit, &logger);
+                }
                 finish_non_destructive_stop(
                     &opts.config,
                     &mut wifi,
                     opts.keep_gui,
-                    opts.restore_on_exit,
+                    effective_restore_on_exit,
                     "signal",
                     &logger,
                 );
@@ -585,6 +797,9 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
 
     loop {
         if let Some(reason) = check_escape_hatch(&restore_flag_path, &stop_file_path) {
+            if let Some(ref mut tracker) = trial_tracker {
+                tracker.finalize(&reason, !opts.keep_gui && effective_restore_on_exit, &logger);
+            }
             if reason == "restore_flag" {
                 perform_safe_restore(
                     &opts.config_path,
@@ -600,7 +815,7 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                     &opts.config,
                     &mut wifi,
                     opts.keep_gui,
-                    opts.restore_on_exit,
+                    effective_restore_on_exit,
                     &reason,
                     &logger,
                 );
@@ -608,12 +823,40 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
             return Ok(());
         }
 
+        // Check wall-clock max duration before starting a new cycle (counts RTC deep sleep time)
+        if let Some(limit_secs) = effective_max_duration_secs {
+            let elapsed = (Utc::now() - started_at_utc).num_seconds().max(0) as u64;
+            if elapsed >= limit_secs as u64 {
+                if let Some(ref mut tracker) = trial_tracker {
+                    tracker.finalize(
+                        "max_duration",
+                        !opts.keep_gui && effective_restore_on_exit,
+                        &logger,
+                    );
+                }
+                finish_non_destructive_stop(
+                    &opts.config,
+                    &mut wifi,
+                    opts.keep_gui,
+                    effective_restore_on_exit,
+                    "max_duration",
+                    &logger,
+                );
+                return Ok(());
+            }
+        }
+
         cycle = cycle.saturating_add(1);
         let cycle_start = Instant::now();
 
         // 1. Ensure Wi-Fi is online (cold power-on after RTC mem sleep)
         let wifi_secs = match wifi.ensure_wifi_connected(25, &logger) {
-            Ok(secs) => secs,
+            Ok(secs) => {
+                if let Some(ref mut tracker) = trial_tracker {
+                    tracker.report.wifi_reconnect_seconds.push(secs as u32);
+                }
+                secs
+            }
             Err(err) => {
                 consecutive_failures = consecutive_failures.saturating_add(1);
                 let batt = read_device_battery();
@@ -621,6 +864,11 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                     "CYCLE={cycle} WIFI_ERR fail={consecutive_failures} batt={:?} err={err}",
                     batt.level
                 ));
+                if let Some(ref mut tracker) = trial_tracker {
+                    tracker.report.cycles_completed = cycle;
+                    tracker.report.last_error = Some(format!("Wi-Fi timeout: {err}"));
+                    tracker.flush(&logger);
+                }
                 if !opts.no_fbink {
                     show_fbink_footer_message(
                         &opts.config.device.fbink_bin,
@@ -631,12 +879,38 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                     );
                 }
 
-                if opts.max_cycles.is_some_and(|max| cycle >= max) {
+                if effective_max_failures.is_some_and(|max| consecutive_failures >= max) {
+                    if let Some(ref mut tracker) = trial_tracker {
+                        tracker.finalize(
+                            "max_failures",
+                            !opts.keep_gui && effective_restore_on_exit,
+                            &logger,
+                        );
+                    }
                     finish_non_destructive_stop(
                         &opts.config,
                         &mut wifi,
                         opts.keep_gui,
-                        opts.restore_on_exit,
+                        effective_restore_on_exit,
+                        "max_failures",
+                        &logger,
+                    );
+                    return Ok(());
+                }
+
+                if effective_max_cycles.is_some_and(|max| cycle >= max) {
+                    if let Some(ref mut tracker) = trial_tracker {
+                        tracker.finalize(
+                            "max_cycles",
+                            !opts.keep_gui && effective_restore_on_exit,
+                            &logger,
+                        );
+                    }
+                    finish_non_destructive_stop(
+                        &opts.config,
+                        &mut wifi,
+                        opts.keep_gui,
+                        effective_restore_on_exit,
                         "max_cycles",
                         &logger,
                     );
@@ -647,16 +921,55 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                     .seconds
                     .min(300)
                     .max(15);
-                match sleep_until_next(
+                let Some(clamped_sleep) = compute_clamped_sleep_seconds(
                     retry_sleep,
+                    started_at_utc,
+                    Utc::now(),
+                    effective_max_duration_secs,
+                ) else {
+                    if let Some(ref mut tracker) = trial_tracker {
+                        tracker.finalize(
+                            "max_duration",
+                            !opts.keep_gui && effective_restore_on_exit,
+                            &logger,
+                        );
+                    }
+                    finish_non_destructive_stop(
+                        &opts.config,
+                        &mut wifi,
+                        opts.keep_gui,
+                        effective_restore_on_exit,
+                        "max_duration",
+                        &logger,
+                    );
+                    return Ok(());
+                };
+                match sleep_until_next(
+                    clamped_sleep,
                     &mut wifi,
                     &restore_flag_path,
                     &stop_file_path,
                     !opts.no_rtc_mem,
                     &logger,
                 ) {
-                    SleepOutcome::WokeNormally { .. } => continue,
+                    SleepOutcome::WokeNormally { used_rtc_mem, .. } => {
+                        if used_rtc_mem {
+                            if let Some(ref mut tracker) = trial_tracker {
+                                tracker.report.rtc_mem_sleep_count =
+                                    tracker.report.rtc_mem_sleep_count.saturating_add(1);
+                                tracker.flush(&logger);
+                            }
+                        }
+                        continue;
+                    }
                     SleepOutcome::EscapeTriggered { reason } => {
+                        if let Some(ref mut tracker) = trial_tracker {
+                            tracker.finalize(
+                                &reason,
+                                !opts.keep_gui && effective_restore_on_exit,
+                                &logger,
+                            );
+                        }
                         if reason == "restore_flag" {
                             perform_safe_restore(
                                 &opts.config_path,
@@ -672,7 +985,7 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                                 &opts.config,
                                 &mut wifi,
                                 opts.keep_gui,
-                                opts.restore_on_exit,
+                                effective_restore_on_exit,
                                 &reason,
                                 &logger,
                             );
@@ -714,17 +1027,23 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
         let sleep_plan = compute_effective_sleep_plan(&opts.config, opts.interval_override_secs);
 
         // 3. Render PNG & full-refresh FBInk
+        let mut cycle_ok = false;
         match fetch_result {
             Some((forecast, outcomes)) => {
                 consecutive_failures = 0;
                 let batt = read_device_battery();
+                let mode_label = if opts.trial_mode {
+                    "Trial".to_string()
+                } else {
+                    "Standalone".to_string()
+                };
                 let render_opts = WeatherRenderOptions {
                     orientation: opts.orientation,
                     preview: false,
                     spec: spec.clone(),
                     font_family: fonts.css_font_family.clone(),
                     footer: Some(FooterStatus {
-                        mode_label: Some("Standalone".to_string()),
+                        mode_label: Some(mode_label),
                         battery_level: batt.level,
                         is_charging: batt.is_charging,
                         next_wake_at: Some(sleep_plan.expected_next_wake_at.clone()),
@@ -740,7 +1059,11 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                         let png_path = Path::new(TMP_WEATHER_PNG);
                         if let Err(err) = write_png_tmp(png_path, &rendered.png) {
                             logger.log(&format!("CYCLE={cycle} PNG write error: {err}"));
+                            if let Some(ref mut tracker) = trial_tracker {
+                                tracker.report.last_error = Some(format!("PNG write error: {err}"));
+                            }
                         } else {
+                            let mut fbink_ok = true;
                             let fbink_ms = if opts.no_fbink {
                                 None
                             } else {
@@ -755,17 +1078,31 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                                 ) {
                                     Ok(d) => Some(d.as_millis()),
                                     Err(err) => {
+                                        fbink_ok = false;
                                         logger.log(&format!("CYCLE={cycle} FBInk error: {err}"));
+                                        if let Some(ref mut tracker) = trial_tracker {
+                                            tracker.report.last_error =
+                                                Some(format!("FBInk error: {err}"));
+                                        }
                                         None
                                     }
                                 }
                             };
+
+                            if fbink_ok {
+                                cycle_ok = true;
+                            }
 
                             let providers_ok: Vec<String> = outcomes
                                 .iter()
                                 .filter(|o| o.ok)
                                 .map(|o| format!("{}:{}", o.provider_id, o.slots.len()))
                                 .collect();
+
+                            let peak_rss = read_peak_rss_kb();
+                            if let Some(ref mut tracker) = trial_tracker {
+                                tracker.report.peak_rss_kb = peak_rss;
+                            }
 
                             logger.log(&format!(
                                 "CYCLE={cycle} OK providers=[{}] wifi={}s fetch={}ms render={}ms fbink={:?}ms total={}ms batt={:?}% rss={:?}KiB next={}s wake={}",
@@ -776,7 +1113,7 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                                 fbink_ms,
                                 cycle_start.elapsed().as_millis(),
                                 batt.level,
-                                read_peak_rss_kb(),
+                                peak_rss,
                                 sleep_plan.seconds,
                                 sleep_plan.expected_next_wake_at
                             ));
@@ -784,6 +1121,9 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                     }
                     Err(err) => {
                         logger.log(&format!("CYCLE={cycle} RENDER error: {err}"));
+                        if let Some(ref mut tracker) = trial_tracker {
+                            tracker.report.last_error = Some(format!("Render error: {err}"));
+                        }
                     }
                 }
             }
@@ -793,6 +1133,9 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                 logger.log(&format!(
                     "CYCLE={cycle} ALL_PROVIDERS_FAILED fail={consecutive_failures} err={last_fetch_err}"
                 ));
+                if let Some(ref mut tracker) = trial_tracker {
+                    tracker.report.last_error = Some(format!("Fetch failed: {last_fetch_err}"));
+                }
                 if !opts.no_fbink {
                     show_fbink_footer_message(
                         &opts.config.device.fbink_bin,
@@ -805,24 +1148,82 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
             }
         }
 
-        // 4. Check bounded test cycle limit
-        if opts.max_cycles.is_some_and(|max| cycle >= max) {
+        if let Some(ref mut tracker) = trial_tracker {
+            tracker.report.cycles_completed = cycle;
+            if cycle_ok {
+                tracker.report.cycles_succeeded = tracker.report.cycles_succeeded.saturating_add(1);
+            }
+            tracker.flush(&logger);
+        }
+
+        // 4. Check bounded failure / cycle limits
+        if effective_max_failures.is_some_and(|max| consecutive_failures >= max) {
+            if let Some(ref mut tracker) = trial_tracker {
+                tracker.finalize(
+                    "max_failures",
+                    !opts.keep_gui && effective_restore_on_exit,
+                    &logger,
+                );
+            }
             finish_non_destructive_stop(
                 &opts.config,
                 &mut wifi,
                 opts.keep_gui,
-                opts.restore_on_exit,
+                effective_restore_on_exit,
+                "max_failures",
+                &logger,
+            );
+            return Ok(());
+        }
+
+        if effective_max_cycles.is_some_and(|max| cycle >= max) {
+            if let Some(ref mut tracker) = trial_tracker {
+                tracker.finalize(
+                    "max_cycles",
+                    !opts.keep_gui && effective_restore_on_exit,
+                    &logger,
+                );
+            }
+            finish_non_destructive_stop(
+                &opts.config,
+                &mut wifi,
+                opts.keep_gui,
+                effective_restore_on_exit,
                 "max_cycles",
                 &logger,
             );
             return Ok(());
         }
 
-        // 5. Enter hardware RTC mem deep sleep until next cycle
-        let sleep_secs = if consecutive_failures > 0 {
+        // 5. Enter hardware RTC mem deep sleep until next cycle (clamped to max_duration if set)
+        let desired_sleep_secs = if consecutive_failures > 0 {
             sleep_plan.seconds.min(300).max(15)
         } else {
             sleep_plan.seconds
+        };
+
+        let Some(sleep_secs) = compute_clamped_sleep_seconds(
+            desired_sleep_secs,
+            started_at_utc,
+            Utc::now(),
+            effective_max_duration_secs,
+        ) else {
+            if let Some(ref mut tracker) = trial_tracker {
+                tracker.finalize(
+                    "max_duration",
+                    !opts.keep_gui && effective_restore_on_exit,
+                    &logger,
+                );
+            }
+            finish_non_destructive_stop(
+                &opts.config,
+                &mut wifi,
+                opts.keep_gui,
+                effective_restore_on_exit,
+                "max_duration",
+                &logger,
+            );
+            return Ok(());
         };
 
         match sleep_until_next(
@@ -837,11 +1238,25 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                 slept_seconds,
                 used_rtc_mem,
             } => {
+                if used_rtc_mem {
+                    if let Some(ref mut tracker) = trial_tracker {
+                        tracker.report.rtc_mem_sleep_count =
+                            tracker.report.rtc_mem_sleep_count.saturating_add(1);
+                        tracker.flush(&logger);
+                    }
+                }
                 logger.log(&format!(
                     "CYCLE={cycle} WAKE slept={slept_seconds}s rtc_mem={used_rtc_mem}"
                 ));
             }
             SleepOutcome::EscapeTriggered { reason } => {
+                if let Some(ref mut tracker) = trial_tracker {
+                    tracker.finalize(
+                        &reason,
+                        !opts.keep_gui && effective_restore_on_exit,
+                        &logger,
+                    );
+                }
                 if reason == "restore_flag" {
                     perform_safe_restore(
                         &opts.config_path,
@@ -857,7 +1272,7 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                         &opts.config,
                         &mut wifi,
                         opts.keep_gui,
-                        opts.restore_on_exit,
+                        effective_restore_on_exit,
                         &reason,
                         &logger,
                     );

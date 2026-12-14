@@ -272,3 +272,79 @@ fn checked_in_udev_assets_match_generated_templates() {
         )
     );
 }
+
+#[test]
+fn trial_mode_clamps_sleep_against_wall_clock_deadline() {
+    use chrono::{Duration, TimeZone, Utc};
+    use reink_standalone::daemon::compute_clamped_sleep_seconds;
+
+    let started = Utc.with_ymd_and_hms(2026, 12, 14, 12, 0, 0).unwrap();
+
+    // Unlimited duration preserves planned sleep (min 15s)
+    assert_eq!(
+        compute_clamped_sleep_seconds(1800, started, started + Duration::seconds(100), None),
+        Some(1800)
+    );
+    assert_eq!(
+        compute_clamped_sleep_seconds(5, started, started + Duration::seconds(10), None),
+        Some(15)
+    );
+
+    // 10-minute trial (600s): 520s elapsed => 80s remaining => clamps 300s down to 80s
+    assert_eq!(
+        compute_clamped_sleep_seconds(300, started, started + Duration::seconds(520), Some(600)),
+        Some(80)
+    );
+
+    // Within 4s of deadline => returns None so daemon restores immediately
+    assert_eq!(
+        compute_clamped_sleep_seconds(60, started, started + Duration::seconds(596), Some(600)),
+        None
+    );
+
+    // Past deadline => returns None
+    assert_eq!(
+        compute_clamped_sleep_seconds(60, started, started + Duration::seconds(650), Some(600)),
+        None
+    );
+}
+
+#[test]
+fn trial_report_round_trips_as_camel_case_json() {
+    use reink_standalone::daemon::{TrialReport, write_trial_report};
+
+    let dir = std::env::temp_dir().join(format!(
+        "reink-trial-report-test-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let report_path = dir.join("trial-result.json");
+
+    let report = TrialReport {
+        status: "passed".to_string(),
+        passed: true,
+        started_at: "2026-12-14T12:00:00Z".to_string(),
+        finished_at: Some("2026-12-14T12:02:15Z".to_string()),
+        cycles_completed: 2,
+        cycles_succeeded: 2,
+        cycles_target: Some(2),
+        max_duration_seconds: Some(600),
+        rtc_mem_sleep_count: 1,
+        wifi_reconnect_seconds: vec![0, 8],
+        peak_rss_kb: Some(20120),
+        exit_reason: "max_cycles".to_string(),
+        last_error: None,
+        restored: true,
+        profile_id: "kobo-clara-2e".to_string(),
+    };
+
+    write_trial_report(&report_path, &report).expect("write trial report");
+    let raw = fs::read_to_string(&report_path).expect("read trial report");
+    assert!(raw.contains("\"cyclesCompleted\": 2"));
+    assert!(raw.contains("\"rtcMemSleepCount\": 1"));
+    assert!(raw.contains("\"maxDurationSeconds\": 600"));
+    let parsed: TrialReport = serde_json::from_str(&raw).expect("parse trial report");
+    assert_eq!(parsed, report);
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -125,7 +125,7 @@ export function getEinkDriverCapabilities(driver: EinkDeviceDriverType): EinkDev
         warmthMin: 0,
         warmthMax: 10,
         canQueryStatus: true,
-        canStandaloneDeploy: false,
+        canStandaloneDeploy: true,
       };
     case 'generic-pull':
       return {

@@ -178,13 +178,19 @@ set_frontlight() {
 }
 
 check_usb_online() {
-  USB=$(cat /sys/class/power_supply/usb/online 2>/dev/null || echo 0)
-  if [ "$USB" = "1" ]; then
+  # Kobo Rohm bd71827-power PMIC reports "2" (any positive integer) when USB/AC is plugged in
+  USB=$(cat /sys/class/power_supply/usb/online 2>/dev/null | tr -dc '0-9')
+  if [ -n "$USB" ] && [ "$USB" -gt 0 ] 2>/dev/null; then
     echo 1
     return
   fi
-  AC=$(cat /sys/class/power_supply/ac/online 2>/dev/null || echo 0)
-  if [ "$AC" = "1" ]; then
+  AC=$(cat /sys/class/power_supply/ac/online 2>/dev/null | tr -dc '0-9')
+  if [ -n "$AC" ] && [ "$AC" -gt 0 ] 2>/dev/null; then
+    echo 1
+    return
+  fi
+  ST=$(cat /sys/class/power_supply/battery/status 2>/dev/null | tr 'A-Z' 'a-z')
+  if [ "$ST" = "charging" ]; then
     echo 1
     return
   fi

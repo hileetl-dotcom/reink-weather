@@ -80,6 +80,7 @@ import {
 } from '../api.js';
 import { AddEinkDeviceDialog } from '../components/AddEinkDeviceDialog.js';
 import { EinkPullPanel } from '../components/EinkPullPanel.js';
+import { EinkStandalonePanel } from '../components/EinkStandalonePanel.js';
 import { formatErrorMessage, formatTaipeiDateTime } from '../utils/format.js';
 
 export interface EinkDevicesViewProps {
@@ -1714,6 +1715,21 @@ export function EinkDevicesView({ onNotify, onDevicesCountChange }: EinkDevicesV
           replaceDeviceInList(next);
           syncFormFromDevice(next);
         }}
+        onRefreshDevices={refreshDevicesOnly}
+        onNotify={onNotify}
+      />
+
+      {/* Standalone 無伺服器獨立運作模式面板（Kobo 支援） */}
+      <EinkStandalonePanel
+        device={selectedDevice}
+        selectedHost={selectedHost}
+        orientation={orientation}
+        hours={validPreviewHours}
+        frontlight={frontlight}
+        warmth={caps.canWarmth ? warmth : undefined}
+        controlEnabled={controlEnabled}
+        actionBusy={actionBusy}
+        onBusyChange={setActionBusy}
         onRefreshDevices={refreshDevicesOnly}
         onNotify={onNotify}
       />

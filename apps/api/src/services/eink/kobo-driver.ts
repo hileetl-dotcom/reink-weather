@@ -27,6 +27,17 @@ import {
 const KOBO_FRONTLIGHT_SYSFS = '/sys/class/backlight/mxc_msp430.0/brightness';
 const KOBO_WARMTH_SYSFS = '/sys/class/leds/aw99703-bl_FL1/color';
 
+function parseKoboPowerOnline(raw: string | undefined): boolean | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (/^\d+$/.test(trimmed)) {
+    return Number(trimmed) > 0;
+  }
+  return parseOptionalFlag(trimmed);
+}
+
 /**
  * 解析 Kobo 裝置狀態指令輸出（相容 Clara 2E / Libra 2 等 Kobo 機型）。
  */
@@ -46,8 +57,8 @@ export function parseKoboStatusOutput(
   const model = kv.KOBO_PRODUCT || (modelId ? `Kobo (${modelId})` : undefined);
 
   const batteryLevel = parseOptionalIntInRange(kv.BATT_LEVEL, 0, 100);
-  const usbOnline = parseOptionalFlag(kv.USB_ONLINE);
-  const acOnline = parseOptionalFlag(kv.AC_ONLINE);
+  const usbOnline = parseKoboPowerOnline(kv.USB_ONLINE);
+  const acOnline = parseKoboPowerOnline(kv.AC_ONLINE);
   const anyPowerOnline = usbOnline === true || acOnline === true ? true : usbOnline === false && acOnline === false ? false : usbOnline;
   const battStatus = (kv.BATT_STATUS || '').trim().toLowerCase();
   const isCharging =

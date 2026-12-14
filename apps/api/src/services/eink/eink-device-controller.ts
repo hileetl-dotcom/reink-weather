@@ -59,6 +59,13 @@ import {
   type KindleRestoreRequest,
   type KindleRestoreResponse,
   type KindleSettingsResponse,
+  type StandaloneDeployRequest,
+  type StandaloneDeployResponse,
+  type StandaloneDeviceStateResponse,
+  type StandalonePreflightRequest,
+  type StandalonePreflightResponse,
+  type StandaloneRestoreRequest,
+  type StandaloneRestoreResponse,
   type SynthesizedForecastResponse,
   type UpdateEinkDeviceRequest,
   type UpdateKindleSettingsRequest,
@@ -101,6 +108,11 @@ import { GenericPullDriver } from './generic-pull-driver.js';
 import { KindleDriver } from './kindle-driver.js';
 import { KoboDriver } from './kobo-driver.js';
 import { discoverSshConfigHosts } from './ssh-config.js';
+import {
+  StandaloneDeployService,
+  type StandaloneOperationContext,
+  type StandaloneServiceDeps,
+} from './standalone-service.js';
 
 export interface EinkDeviceControllerOptions {
   db: WeatherDatabase;
@@ -121,6 +133,8 @@ export interface EinkDeviceControllerOptions {
   discoverServerUrls?: () => string[];
   /** 可注入 `~/.ssh/config` 主機別名探測函式（供單元測試決定性輸出） */
   discoverSshHosts?: () => string[];
+  /** 可注入 Standalone 佈署服務設定（路徑、CWA 金鑰與測試替換） */
+  standalone?: StandaloneServiceDeps;
 }
 
 export class EinkDeviceController {
@@ -143,6 +157,7 @@ export class EinkDeviceController {
   private readonly discoverServerUrls: () => string[];
   private readonly discoverSshHosts: () => string[];
   private readonly drivers: Record<EinkDeviceDriverType, EinkDeviceDriver>;
+  private readonly standaloneService: StandaloneDeployService;
 
   private schedulerStarted = false;
   private readonly schedulerTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -201,6 +216,10 @@ export class EinkDeviceController {
       kobo: new KoboDriver(),
       'generic-pull': new GenericPullDriver(),
     };
+    this.standaloneService = new StandaloneDeployService({
+      now: this.now,
+      ...options.standalone,
+    });
   }
 
   getAllowedHosts(): readonly string[] {
@@ -290,13 +309,18 @@ export class EinkDeviceController {
     host: string,
     remoteCommand: string,
     stdin?: Buffer,
+    timeoutMsOverride?: number,
   ): Promise<EinkSshExecResult> {
     this.assertEnabled();
     const safeHost = this.assertHostAllowed(host);
+    const effectiveTimeoutMs =
+      timeoutMsOverride !== undefined
+        ? Math.max(this.sshTimeoutMs, timeoutMsOverride)
+        : this.sshTimeoutMs;
     try {
       return await this.sshRunner(safeHost, remoteCommand, {
         ...(stdin !== undefined ? { stdin } : {}),
-        timeoutMs: this.sshTimeoutMs,
+        timeoutMs: effectiveTimeoutMs,
       });
     } catch (error) {
       if (error instanceof EinkControlError) {
@@ -1301,6 +1325,94 @@ export class EinkDeviceController {
     });
   }
 
+  // ===== Standalone 無伺服器獨立運作模式（ADR-012 / SESSION-020） =====
+
+  private buildStandaloneContext(
+    deviceId: string,
+    hostOverride?: string,
+  ): { device: EinkDevice; ctx: StandaloneOperationContext } {
+    const device = this.requireDevice(deviceId);
+    const driver = this.drivers[device.driver];
+    if (!driver.capabilities.canStandaloneDeploy) {
+      throw new EinkControlError(
+        'EINK_OPERATION_NOT_SUPPORTED',
+        `Device "${device.name}" (${device.driver}) does not support Standalone deployment`,
+        { deviceId: device.id },
+      );
+    }
+    this.assertEnabled();
+    const rawHost = hostOverride?.trim() || device.sshHost?.trim() || '';
+    if (!rawHost) {
+      throw new EinkControlError(
+        'EINK_INVALID_CONFIG',
+        `Device "${device.name}" has no SSH host configured for Standalone deployment`,
+        { deviceId: device.id },
+      );
+    }
+    const host = this.assertHostAllowed(rawHost);
+    const fbinkBin = device.fbinkBin?.trim() || driver.defaultFbinkBin;
+    const primaryDefault = this.db.defaultLocations.list()[0]?.location;
+
+    return {
+      device,
+      ctx: {
+        device,
+        host,
+        fbinkBin,
+        ...(primaryDefault ? { primaryDefaultLocation: primaryDefault } : {}),
+        execSsh: (h, cmd, stdin, timeoutMs) => this.execSsh(h, cmd, stdin, timeoutMs),
+      },
+    };
+  }
+
+  async preflightDeviceStandalone(
+    deviceId: string,
+    request: Partial<StandalonePreflightRequest> = {},
+  ): Promise<StandalonePreflightResponse> {
+    const { ctx } = this.buildStandaloneContext(deviceId, request.host);
+    return this.standaloneService.runPreflight(ctx, request);
+  }
+
+  async getDeviceStandaloneState(
+    deviceId: string,
+    hostOverride?: string,
+  ): Promise<StandaloneDeviceStateResponse> {
+    const { ctx } = this.buildStandaloneContext(deviceId, hostOverride);
+    return this.standaloneService.getDeviceStandaloneState(ctx);
+  }
+
+  async deployDeviceStandalone(
+    deviceId: string,
+    request: Partial<StandaloneDeployRequest> = {},
+  ): Promise<StandaloneDeployResponse> {
+    const { device, ctx } = this.buildStandaloneContext(deviceId, request.host);
+    const result = await this.standaloneService.deploy(ctx, request);
+
+    this.db.einkDevices.update(device.id, {
+      pullState: 'idle',
+      ...(result.mode === 'production' ? { operationMode: 'standalone' } : {}),
+      ...(request.orientation ? { orientation: request.orientation } : {}),
+      ...(request.locationId ? { locationId: request.locationId } : {}),
+    });
+    this.syncDeviceScheduler(device.id);
+    return result;
+  }
+
+  async restoreDeviceStandalone(
+    deviceId: string,
+    request: Partial<StandaloneRestoreRequest> = {},
+  ): Promise<StandaloneRestoreResponse> {
+    const { device, ctx } = this.buildStandaloneContext(deviceId, request.host);
+    const result = await this.standaloneService.restore(ctx, request);
+
+    this.db.einkDevices.update(device.id, {
+      operationMode: 'push',
+      pullState: 'idle',
+    });
+    this.syncDeviceScheduler(device.id);
+    return result;
+  }
+
   // ===== Per-Device Auto-Push Scheduler =====
 
   startScheduler(): void {
@@ -1363,7 +1475,7 @@ export class EinkDeviceController {
         this.clearDeviceTimer(deviceId);
         return;
       }
-      if (current.pullState !== 'idle') {
+      if (current.pullState !== 'idle' || current.operationMode === 'standalone') {
         this.syncDeviceScheduler(deviceId);
         return;
       }

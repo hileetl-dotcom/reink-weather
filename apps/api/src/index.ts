@@ -71,7 +71,16 @@ const forecastService = new ForecastService({
   synthesisEngine,
   smartDayFocus: appConfig.synthesis.smartDayFocus,
 });
-const einkDeviceController = new EinkDeviceController({ db, forecastService });
+const einkDeviceController = new EinkDeviceController({
+  db,
+  forecastService,
+  standalone: {
+    openMeteoModel: appConfig.openMeteo.model,
+    openMeteoDrizzleMaxMm: appConfig.openMeteo.drizzleMaxMm,
+    switchToTomorrowHour: appConfig.synthesis.smartDayFocus.switchToTomorrowHour,
+    overnightEndHour: appConfig.synthesis.smartDayFocus.overnightEndHour,
+  },
+});
 einkDeviceController.startScheduler();
 const maintenanceService = new DatabaseMaintenanceService({
   db,
