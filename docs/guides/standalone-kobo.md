@@ -21,6 +21,12 @@
   - 純電池深度休眠中插上 USB 線，約 10 秒自動喚醒並重連 Wi-Fi，方便隨時透過後台或 SSH 連線操作或還原（拔線後自動斷網睡回休眠）。
   - 執行「安全還原（Restore）」時，會自動移除 `udev` 規則、**原子性抹除裝置內之 `CWA_API_KEY`**，並於 6 秒內熱恢復原廠介面與 Wi-Fi。
 
+<p align="center">
+  <img src="../assets/standalone-boot-guard-preview.png" alt="Kobo Standalone 冷開機 30 秒安全緩衝畫面預覽（倒數 25 秒）" width="720" />
+  <br />
+  <sub>冷開機 30 秒安全緩衝畫面（由 <code>reink-standalone --render-boot-guard</code> 本機實際渲染，示範倒數 25 秒狀態）：每 5 秒步進刷新、提供「長按 3 秒退出並還原」與「立即進入天氣模式」抗幽靈觸控按鈕</sub>
+</p>
+
 ---
 
 ## 2. 事前準備
