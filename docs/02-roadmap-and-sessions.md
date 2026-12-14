@@ -1,7 +1,7 @@
 # 階段里程碑與多 Session 分工規劃
 
-> 狀態：`v1.5`  
-> 最後更新：2026-12-13
+> 狀態：`v1.6`  
+> 最後更新：2026-12-14
 
 ---
 
@@ -99,6 +99,14 @@
   - 雙終端呈現：`apps/web` 時間軸卡片與表格顯示多來源逐項對比（如 `CWA 20% · Open-Meteo 65% (1.4mm)`）與摘要分歧徽章；Kindle 電子紙（`apps/api/src/render/kindle-svg.ts`）高／中信心維持乾淨版面，僅於 `low` 分歧時顯示精簡 `⚠ 分歧 20–65%` 提醒。
   - 全倉 130/130 自動化測試、型別檢查與建置全數通過，並完成 CWA + Open-Meteo（含 `jma_seamless`）實網雙來源端對端驗證。
 
-### Session 014+（後續規劃）：部署與進階擴充
+### Session 014（已完成）：多解析度電子紙向量渲染層與裝置規格目錄（分支 `feat/eink-multi-resolution`）
+- **產出**：
+  - `@weather/shared`：新增 `packages/shared/src/eink-profiles.ts` 與電子紙裝置規格 Schema（內建 `kindle-pw5` `1236×1648`、`kobo-clara-2e` `1072×1448`、`kobo-libra-2` `1264×1680`、`eink-6in-300`、`eink-8in-300`，並定義自訂尺寸安全邊界 `400..3000`）。
+  - `@weather/api`：升級 `apps/api/src/render/` 為向量等比置中多解析度渲染管線（保留 PW5 零額外包層 100% 向後相容，支援多裝置直式／橫式旋轉與正向預覽、動態裝置頁尾），新增 `GET /api/render/profiles` 與 `GET /api/render/eink.png`（並確保非 Kindle 裝置拉圖與 `kindle_settings` Pull 心跳完全隔離）。
+  - 全倉 155/155 自動化測試、型別檢查與建置全數通過，並完成 `docs/handoff/SESSION-014-eink-multi-resolution.md`。
+
+### Session 015+（後續規劃）：Kobo 實機探測、多裝置電子紙管理與部署最佳化
+- Kobo Clara 2E 實機硬體探測（SSH、`FBInk`、`nickel`/`sickel` 接管與通用恢復機制、RTC 深度休眠與 Wi-Fi 重連）
+- 多品牌「電子紙裝置」管理架構（`eink_devices`、`EinkDeviceDriver` 能力旗標、`Kindle` / `Kobo` / 通用純網址裝置、MUI 分頁升級為支援「新增裝置」之「電子紙裝置」）
 - Docker Compose 打包（API + SQLite Volume + Web）與輕量中文字型最佳化
 - 選擇性擴充（Google Calendar 整合、離線快取強化）

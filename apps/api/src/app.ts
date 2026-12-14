@@ -10,6 +10,11 @@ import {
 import {
   CreateDefaultLocationRequestSchema,
   CreateScheduleEventRequestSchema,
+  DEFAULT_EINK_DEVICE_PROFILE_ID,
+  EINK_CUSTOM_DIMENSION_MAX,
+  EINK_CUSTOM_DIMENSION_MIN,
+  EINK_DEVICE_PROFILES,
+  EINK_DEVICE_PROFILE_IDS,
   EventSourceSchema,
   KindleFrontlightRequestSchema,
   KindleKioskRequestSchema,
@@ -26,10 +31,12 @@ import {
   UpdateKindleSettingsRequestSchema,
   UpdateProviderConfigRequestSchema,
   UpdateScheduleEventRequestSchema,
+  findEinkDeviceProfileById,
   findTaiwanCountyById,
   findTaiwanCountyByName,
   findTaiwanLocationById,
   findTaiwanTownshipsByCounty,
+  type EinkDeviceProfileId,
   type EventSource,
   type HealthResponse,
   type KindleOrientation,
@@ -37,7 +44,7 @@ import {
   type LocationRef,
   type SummaryMode,
 } from '@weather/shared';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { createWeatherDatabase, type WeatherDatabase } from './db/index.js';
 import {
@@ -241,6 +248,88 @@ function parseOptionalBoolParam(value: string | undefined): boolean | undefined 
     return false;
   }
   return undefined;
+}
+
+interface ParsedEinkRenderTarget {
+  deviceProfileId?: EinkDeviceProfileId;
+  width?: number;
+  height?: number;
+  deviceLabel?: string;
+  /** 是否為預設 Kindle Paperwhite 5（無自訂尺寸覆寫） */
+  isDefaultKindleProfile: boolean;
+}
+
+function parseStrictCustomDimension(name: 'width' | 'height', raw: string): number {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new ApiError(
+      400,
+      'INVALID_INPUT',
+      `Invalid ${name} "${raw}" (expected an integer between ${EINK_CUSTOM_DIMENSION_MIN} and ${EINK_CUSTOM_DIMENSION_MAX})`,
+    );
+  }
+  const parsed = Number(trimmed);
+  if (
+    !Number.isInteger(parsed) ||
+    parsed < EINK_CUSTOM_DIMENSION_MIN ||
+    parsed > EINK_CUSTOM_DIMENSION_MAX
+  ) {
+    throw new ApiError(
+      400,
+      'INVALID_INPUT',
+      `Invalid ${name} "${raw}" (expected an integer between ${EINK_CUSTOM_DIMENSION_MIN} and ${EINK_CUSTOM_DIMENSION_MAX})`,
+    );
+  }
+  return parsed;
+}
+
+function parseEinkRenderTarget(
+  rawDevice: string | undefined,
+  rawWidth: string | undefined,
+  rawHeight: string | undefined,
+): ParsedEinkRenderTarget {
+  const deviceTrimmed = rawDevice?.trim() || undefined;
+  const widthTrimmed = rawWidth?.trim() || undefined;
+  const heightTrimmed = rawHeight?.trim() || undefined;
+
+  let matchedProfileId: EinkDeviceProfileId | undefined;
+  let matchedProfileLabel: string | undefined;
+  if (deviceTrimmed !== undefined) {
+    const profile = findEinkDeviceProfileById(deviceTrimmed);
+    if (!profile) {
+      throw new ApiError(
+        400,
+        'INVALID_INPUT',
+        `Unknown e-ink device profile "${deviceTrimmed}" (supported: ${EINK_DEVICE_PROFILE_IDS.join(', ')})`,
+      );
+    }
+    matchedProfileId = profile.id;
+    matchedProfileLabel = profile.label;
+  }
+
+  if (widthTrimmed !== undefined || heightTrimmed !== undefined) {
+    if (widthTrimmed === undefined || heightTrimmed === undefined) {
+      throw new ApiError(
+        400,
+        'INVALID_INPUT',
+        'Both width and height must be provided together for custom e-ink dimensions',
+      );
+    }
+    const width = parseStrictCustomDimension('width', widthTrimmed);
+    const height = parseStrictCustomDimension('height', heightTrimmed);
+    return {
+      width,
+      height,
+      ...(matchedProfileLabel !== undefined ? { deviceLabel: matchedProfileLabel } : {}),
+      isDefaultKindleProfile: false,
+    };
+  }
+
+  const resolvedProfileId = matchedProfileId ?? DEFAULT_EINK_DEVICE_PROFILE_ID;
+  return {
+    deviceProfileId: resolvedProfileId,
+    isDefaultKindleProfile: resolvedProfileId === DEFAULT_EINK_DEVICE_PROFILE_ID,
+  };
 }
 
 export function createApp(options: CreateAppOptions = {}): Hono {
@@ -498,24 +587,43 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     return c.json(forecast);
   });
 
-  // Kindle Paperwhite 5 電子紙 PNG 渲染端點
-  app.get('/api/render/kindle.png', async (c) => {
+  // 電子紙裝置規格目錄（支援 Kindle / Kobo / 通用電子紙）
+  app.get('/api/render/profiles', (c) => {
+    return c.json({
+      defaultProfileId: DEFAULT_EINK_DEVICE_PROFILE_ID,
+      items: [...EINK_DEVICE_PROFILES],
+    });
+  });
+
+  const handleEinkPngRender = async (
+    c: Context,
+    routeOptions: { isLegacyKindleRoute: boolean },
+  ): Promise<Response> => {
     const savedSettings = kindleController.getSettings();
+    const renderTarget = parseEinkRenderTarget(
+      c.req.query('device'),
+      c.req.query('width'),
+      c.req.query('height'),
+    );
+    const isKindleChannel =
+      routeOptions.isLegacyKindleRoute && renderTarget.isDefaultKindleProfile;
+
     const startTime = c.req.query('startTime') || undefined;
     const explicitEndTime = c.req.query('endTime') || undefined;
     let endTime = explicitEndTime;
     const explicitHours = parsePositiveHours(c.req.query('hours'));
-    const hours = explicitHours ?? (endTime === undefined ? savedSettings.hours : undefined);
+    const defaultHours = routeOptions.isLegacyKindleRoute ? savedSettings.hours : 36;
+    const hours = explicitHours ?? (endTime === undefined ? defaultHours : undefined);
     const locationId = c.req.query('locationId') || undefined;
     const refresh = parseRefreshFlag(c.req.query('refresh'));
     const explicitSummaryMode = parseOptionalSummaryMode(c.req.query('summaryMode'));
     const summaryMode: SummaryMode =
       explicitSummaryMode ??
       (startTime === undefined && explicitEndTime === undefined ? 'smart_day' : 'full_range');
-    const orientation = parseKindleOrientation(
-      c.req.query('orientation'),
-      savedSettings.orientation,
-    );
+    const defaultOrientation: KindleOrientation = routeOptions.isLegacyKindleRoute
+      ? savedSettings.orientation
+      : 'landscape-right';
+    const orientation = parseKindleOrientation(c.req.query('orientation'), defaultOrientation);
     const preview = parseRefreshFlag(c.req.query('preview'));
 
     const mode = parseOptionalKindleMode(
@@ -544,7 +652,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     );
 
     const pullDirective =
-      mode === 'pull'
+      isKindleChannel && mode === 'pull'
         ? kindleController.handlePullRenderRequest({
             batteryLevel,
             isCharging,
@@ -571,48 +679,67 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     });
 
     let deviceFooter: KindleRenderFooterStatus | undefined;
-    if (savedSettings.pullShowFooterStatus) {
-      if (pullDirective) {
-        deviceFooter = {
-          mode: 'pull',
-          pullState: pullDirective.action === 'stop' ? 'stopping' : 'active',
-          batteryLevel,
-          isCharging,
-          nextWakeAt: pullDirective.expectedNextWakeAt,
-          nextRefreshSeconds: pullDirective.nextRefreshSeconds,
-          cycleCount,
-        };
-      } else if (mode === 'push') {
-        deviceFooter = {
-          mode: 'push',
-          batteryLevel,
-          isCharging,
-        };
-      } else if (preview && savedSettings.pullState !== 'idle') {
-        deviceFooter = {
-          mode: 'preview',
-          pullState: savedSettings.pullState,
-          batteryLevel: savedSettings.pullHeartbeat.batteryLevel,
-          isCharging: savedSettings.pullHeartbeat.isCharging,
-          nextWakeAt: savedSettings.pullHeartbeat.expectedNextWakeAt,
-          nextRefreshSeconds: savedSettings.pullIntervalSeconds,
-        };
+    if (isKindleChannel) {
+      if (savedSettings.pullShowFooterStatus) {
+        if (pullDirective) {
+          deviceFooter = {
+            mode: 'pull',
+            pullState: pullDirective.action === 'stop' ? 'stopping' : 'active',
+            batteryLevel,
+            isCharging,
+            nextWakeAt: pullDirective.expectedNextWakeAt,
+            nextRefreshSeconds: pullDirective.nextRefreshSeconds,
+            cycleCount,
+          };
+        } else if (mode === 'push') {
+          deviceFooter = {
+            mode: 'push',
+            batteryLevel,
+            isCharging,
+          };
+        } else if (preview && savedSettings.pullState !== 'idle') {
+          deviceFooter = {
+            mode: 'preview',
+            pullState: savedSettings.pullState,
+            batteryLevel: savedSettings.pullHeartbeat.batteryLevel,
+            isCharging: savedSettings.pullHeartbeat.isCharging,
+            nextWakeAt: savedSettings.pullHeartbeat.expectedNextWakeAt,
+            nextRefreshSeconds: savedSettings.pullIntervalSeconds,
+          };
+        }
       }
+    } else if (mode === 'pull' || mode === 'push' || batteryLevel !== undefined) {
+      deviceFooter = {
+        ...(mode !== undefined ? { mode } : {}),
+        ...(batteryLevel !== undefined ? { batteryLevel } : {}),
+        ...(isCharging !== undefined ? { isCharging } : {}),
+      };
     }
 
     const rendered = renderKindleWeatherPng(forecast, {
       ...(options.kindle?.renderPngOptions ?? {}),
       orientation,
       preview,
+      ...(renderTarget.deviceProfileId !== undefined
+        ? { deviceProfileId: renderTarget.deviceProfileId }
+        : {}),
+      ...(renderTarget.width !== undefined && renderTarget.height !== undefined
+        ? { width: renderTarget.width, height: renderTarget.height }
+        : {}),
+      ...(renderTarget.deviceLabel !== undefined ? { deviceLabel: renderTarget.deviceLabel } : {}),
       ...(deviceFooter !== undefined ? { deviceFooter } : {}),
     });
 
+    const dimensions = `${rendered.width}x${rendered.height}`;
     const headers: Record<string, string> = {
       'Content-Type': 'image/png',
       'Content-Length': String(rendered.png.byteLength),
       'Cache-Control': 'no-store',
+      'X-Eink-Device': rendered.deviceProfileId,
+      'X-Eink-Orientation': rendered.orientation,
+      'X-Eink-Dimensions': dimensions,
       'X-Kindle-Orientation': rendered.orientation,
-      'X-Kindle-Dimensions': `${rendered.width}x${rendered.height}`,
+      'X-Kindle-Dimensions': dimensions,
       'X-Forecast-Generated-At': forecast.generatedAt,
     };
 
@@ -626,7 +753,17 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       status: 200,
       headers,
     });
-  });
+  };
+
+  // 通用多解析度電子紙 PNG 渲染端點（支援 ?device=kobo-clara-2e 或 ?width=&height=）
+  app.get('/api/render/eink.png', (c) =>
+    handleEinkPngRender(c, { isLegacyKindleRoute: false }),
+  );
+
+  // Kindle Paperwhite 5 電子紙 PNG 渲染端點（保留 100% 向後相容，同時支援多裝置參數）
+  app.get('/api/render/kindle.png', (c) =>
+    handleEinkPngRender(c, { isLegacyKindleRoute: true }),
+  );
 
   // Kindle 遠端控制與設定端點
   app.get('/api/kindle/settings', (c) => {

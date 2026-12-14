@@ -14,6 +14,8 @@ import {
   KINDLE_PORTRAIT_HEIGHT,
   KINDLE_PORTRAIT_WIDTH,
   consolidateKindleDisplaySegments,
+  renderEinkWeatherPng,
+  renderEinkWeatherSvg,
   renderKindleWeatherPng,
   renderKindleWeatherSvg,
 } from '../src/render/index.js';
@@ -467,7 +469,98 @@ describe('Kindle SVG/PNG renderer', () => {
     });
     expect(previewPng.width).toBe(KINDLE_LANDSCAPE_WIDTH);
     expect(previewPng.height).toBe(KINDLE_LANDSCAPE_HEIGHT);
+    expect(previewPng.deviceProfileId).toBe('kindle-pw5');
     expect(previewPng.png.subarray(0, 8).equals(PNG_SIGNATURE)).toBe(true);
+  });
+
+  it('scales vector SVG cleanly for Kobo Clara 2E (1072x1448) and custom resolutions', () => {
+    const forecast = makeSampleForecast();
+
+    // Default Kindle PW5 has zero extra canvas scale wrapper at root
+    const pw5 = renderEinkWeatherSvg(forecast, { orientation: 'portrait' });
+    expect(pw5.deviceProfileId).toBe('kindle-pw5');
+    expect(pw5.svg).toMatch(
+      /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" width="1236" height="1648" viewBox="0 0 1236 1648">\n<rect x="0" y="0" width="1236" height="1648" fill="#FFFFFF"\/>\n<text /,
+    );
+
+    // Kobo Clara 2E portrait (1072×1448)
+    const claraPortrait = renderEinkWeatherSvg(forecast, {
+      deviceProfileId: 'kobo-clara-2e',
+      orientation: 'portrait',
+    });
+    expect(claraPortrait.width).toBe(1072);
+    expect(claraPortrait.height).toBe(1448);
+    expect(claraPortrait.rotatedForDevice).toBe(false);
+    expect(claraPortrait.deviceProfileId).toBe('kobo-clara-2e');
+    expect(claraPortrait.svg).toContain('width="1072" height="1448" viewBox="0 0 1072 1448"');
+    expect(claraPortrait.svg).toContain('Kobo Clara 2E · 1072×1448');
+    expect(claraPortrait.svg).toContain('scale(0.867314)');
+
+    // Kobo Clara 2E landscape-right rotated for native portrait framebuffer (1072×1448)
+    const claraRotatedRight = renderEinkWeatherSvg(forecast, {
+      deviceProfileId: 'kobo-clara-2e',
+      orientation: 'landscape-right',
+    });
+    expect(claraRotatedRight.width).toBe(1072);
+    expect(claraRotatedRight.height).toBe(1448);
+    expect(claraRotatedRight.rotatedForDevice).toBe(true);
+    expect(claraRotatedRight.svg).toContain('translate(1072, 0) rotate(90)');
+    expect(claraRotatedRight.svg).toContain('Kobo Clara 2E · 1448×1072');
+
+    // Kobo Clara 2E landscape-left rotated
+    const claraRotatedLeft = renderEinkWeatherSvg(forecast, {
+      deviceProfileId: 'kobo-clara-2e',
+      orientation: 'landscape-left',
+    });
+    expect(claraRotatedLeft.svg).toContain('translate(0, 1448) rotate(-90)');
+
+    // Kobo Clara 2E landscape preview (1448×1072)
+    const claraPreview = renderEinkWeatherSvg(forecast, {
+      deviceProfileId: 'kobo-clara-2e',
+      orientation: 'landscape-right',
+      preview: true,
+    });
+    expect(claraPreview.width).toBe(1448);
+    expect(claraPreview.height).toBe(1072);
+    expect(claraPreview.rotatedForDevice).toBe(false);
+
+    // Custom dimensions given in landscape order (800×600) normalize cleanly
+    const customPreview = renderEinkWeatherSvg(forecast, {
+      width: 800,
+      height: 600,
+      orientation: 'landscape-right',
+      preview: true,
+    });
+    expect(customPreview.deviceProfileId).toBe('custom');
+    expect(customPreview.width).toBe(800);
+    expect(customPreview.height).toBe(600);
+    expect(customPreview.svg).toContain('Custom E-Ink · 800×600');
+
+    const customRotated = renderEinkWeatherSvg(forecast, {
+      width: 800,
+      height: 600,
+      orientation: 'landscape-right',
+      preview: false,
+    });
+    expect(customRotated.width).toBe(600);
+    expect(customRotated.height).toBe(800);
+    expect(customRotated.rotatedForDevice).toBe(true);
+
+    expect(() => renderEinkWeatherSvg(forecast, { width: 800 })).toThrow(RangeError);
+    expect(() => renderEinkWeatherSvg(forecast, { width: 200, height: 300 })).toThrow(RangeError);
+
+    // Rasterize Kobo Clara 2E PNG at native target pixels
+    const claraPng = renderEinkWeatherPng(forecast, {
+      deviceProfileId: 'kobo-clara-2e',
+      orientation: 'landscape-right',
+      preview: true,
+      fontFiles: [],
+      loadSystemFonts: false,
+    });
+    expect(claraPng.width).toBe(1448);
+    expect(claraPng.height).toBe(1072);
+    expect(claraPng.deviceProfileId).toBe('kobo-clara-2e');
+    expect(claraPng.png.subarray(0, 8).equals(PNG_SIGNATURE)).toBe(true);
   });
 });
 
@@ -516,6 +609,106 @@ describe('GET /api/render/kindle.png', () => {
 
     const resBadHours = await app.request('/api/render/kindle.png?hours=0');
     expect(resBadHours.status).toBe(400);
+
+    db.close();
+  }, 20_000);
+});
+
+describe('Multi-resolution E-Ink render endpoints (/api/render/profiles & /api/render/eink.png)', () => {
+  it('lists profiles, renders Kobo Clara 2E and custom sizes, validates params, and isolates Kindle heartbeat', async () => {
+    const taipei = findTaiwanCountyById('tw-taipei')!;
+    const now = () => new Date('2026-12-12T12:00:00+08:00');
+    const db = createWeatherDatabase({ path: ':memory:', now });
+    db.defaultLocations.create({ location: taipei, isPrimary: true });
+
+    const provider = createStaticProvider([
+      {
+        provider: 'cwa',
+        locationId: taipei.id,
+        startTime: '2026-12-12T12:00:00+08:00',
+        endTime: '2026-12-12T18:00:00+08:00',
+        temperature: { minC: 20, maxC: 25 },
+        precipitation: { probability: 30 },
+        weatherCode: 'partly_cloudy',
+        weatherText: '多雲時晴',
+        fetchedAt: '2026-12-12T12:00:00+08:00',
+      },
+    ]);
+
+    const app = createApp({
+      db,
+      providers: [provider],
+      now,
+      kindle: {
+        renderPngOptions: { fontFiles: [], loadSystemFonts: false },
+      },
+    });
+
+    // 1. Profiles catalog
+    const profilesRes = await app.request('/api/render/profiles');
+    expect(profilesRes.status).toBe(200);
+    const profilesJson = (await profilesRes.json()) as {
+      defaultProfileId: string;
+      items: Array<{ id: string; portraitWidth: number; portraitHeight: number }>;
+    };
+    expect(profilesJson.defaultProfileId).toBe('kindle-pw5');
+    expect(profilesJson.items).toContainEqual(
+      expect.objectContaining({
+        id: 'kobo-clara-2e',
+        portraitWidth: 1072,
+        portraitHeight: 1448,
+      }),
+    );
+
+    // 2. Kobo Clara 2E rotated device PNG via /api/render/eink.png
+    const claraDeviceRes = await app.request('/api/render/eink.png?device=kobo-clara-2e');
+    expect(claraDeviceRes.status).toBe(200);
+    expect(claraDeviceRes.headers.get('x-eink-device')).toBe('kobo-clara-2e');
+    expect(claraDeviceRes.headers.get('x-eink-orientation')).toBe('landscape-right');
+    expect(claraDeviceRes.headers.get('x-eink-dimensions')).toBe('1072x1448');
+    expect(claraDeviceRes.headers.get('x-kindle-dimensions')).toBe('1072x1448');
+    const claraDeviceBuf = Buffer.from(await claraDeviceRes.arrayBuffer());
+    expect(claraDeviceBuf.subarray(0, 8).equals(PNG_SIGNATURE)).toBe(true);
+
+    // 3. Kobo Clara 2E landscape preview PNG
+    const claraPreviewRes = await app.request(
+      '/api/render/eink.png?device=kobo-clara-2e&preview=true',
+    );
+    expect(claraPreviewRes.status).toBe(200);
+    expect(claraPreviewRes.headers.get('x-eink-dimensions')).toBe('1448x1072');
+
+    // 4. Custom dimensions
+    const customRes = await app.request(
+      '/api/render/eink.png?width=800&height=600&orientation=landscape-right&preview=true',
+    );
+    expect(customRes.status).toBe(200);
+    expect(customRes.headers.get('x-eink-device')).toBe('custom');
+    expect(customRes.headers.get('x-eink-dimensions')).toBe('800x600');
+
+    // 5. Legacy /api/render/kindle.png also supports ?device=kobo-clara-2e
+    const legacyClaraRes = await app.request(
+      '/api/render/kindle.png?device=kobo-clara-2e&orientation=portrait',
+    );
+    expect(legacyClaraRes.status).toBe(200);
+    expect(legacyClaraRes.headers.get('x-eink-device')).toBe('kobo-clara-2e');
+    expect(legacyClaraRes.headers.get('x-eink-dimensions')).toBe('1072x1448');
+
+    // 6. Heartbeat isolation: Kobo pull request must NOT mutate Kindle PW5 pullHeartbeat
+    const koboPullRes = await app.request(
+      '/api/render/eink.png?device=kobo-clara-2e&mode=pull&battery=42',
+    );
+    expect(koboPullRes.status).toBe(200);
+    expect(koboPullRes.headers.get('x-kindle-pull-action')).toBeNull();
+    const kindleSettings = db.kindleSettings.get();
+    expect(kindleSettings.pullHeartbeat.lastHeartbeatAt).toBeUndefined();
+    expect(kindleSettings.pullHeartbeat.batteryLevel).toBeUndefined();
+
+    // 7. Query param validation (400)
+    expect((await app.request('/api/render/eink.png?device=unknown-reader')).status).toBe(400);
+    expect((await app.request('/api/render/eink.png?width=1072')).status).toBe(400);
+    expect((await app.request('/api/render/eink.png?height=1448')).status).toBe(400);
+    expect((await app.request('/api/render/eink.png?width=100&height=1448')).status).toBe(400);
+    expect((await app.request('/api/render/eink.png?width=1072.5&height=1448')).status).toBe(400);
 
     db.close();
   }, 20_000);

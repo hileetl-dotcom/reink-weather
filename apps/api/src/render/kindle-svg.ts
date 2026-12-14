@@ -1,5 +1,10 @@
 import {
+  EINK_CUSTOM_DIMENSION_MAX,
+  EINK_CUSTOM_DIMENSION_MIN,
   KINDLE_ORIENTATIONS,
+  findEinkDeviceProfileById,
+  getDefaultEinkDeviceProfile,
+  type EinkDeviceProfileId,
   type KindleOrientation,
   type KindlePullState,
   type KindleRenderMode,
@@ -43,6 +48,14 @@ export interface KindleRenderOptions {
   fontFamily?: string;
   /** 可選：頁尾顯示裝置運作模式、電量與下次喚醒時間 */
   deviceFooter?: KindleRenderFooterStatus;
+  /** 可選：內建電子紙裝置解析度規格 ID（預設 kindle-pw5） */
+  deviceProfileId?: EinkDeviceProfileId;
+  /** 可選：自訂裝置解析度寬度（px，須與 height 成對提供，優先於 deviceProfileId） */
+  width?: number;
+  /** 可選：自訂裝置解析度高度（px，須與 width 成對提供，優先於 deviceProfileId） */
+  height?: number;
+  /** 可選：覆寫頁尾預設裝置顯示名稱 */
+  deviceLabel?: string;
 }
 
 export interface RenderedKindleSvg {
@@ -51,6 +64,8 @@ export interface RenderedKindleSvg {
   height: number;
   orientation: KindleOrientation;
   rotatedForDevice: boolean;
+  deviceProfileId: EinkDeviceProfileId | 'custom';
+  deviceLabel: string;
 }
 
 export interface KindleDisplaySegment extends SynthesizedForecastSegment {
@@ -613,7 +628,8 @@ function buildDeviceFooterLabel(
 function renderLandscapeContent(
   forecast: SynthesizedForecastResponse,
   fontFamily: string,
-  deviceFooter?: KindleRenderFooterStatus,
+  deviceFooter: KindleRenderFooterStatus | undefined,
+  fallbackFooterLabel: string,
 ): string {
   const W = KINDLE_LANDSCAPE_WIDTH;
   const H = KINDLE_LANDSCAPE_HEIGHT;
@@ -916,7 +932,7 @@ function renderLandscapeContent(
   // ===== 4. 頁尾資訊列 =====
   const sourcesText = collectUniqueSources(segments);
   const rangeText = formatShortRangeFooter(forecast.dateRange.start, forecast.dateRange.end);
-  const rightFooterText = buildDeviceFooterLabel(deviceFooter, 'Kindle Paperwhite 5 · 1648×1236');
+  const rightFooterText = buildDeviceFooterLabel(deviceFooter, fallbackFooterLabel);
   parts.push(
     `<text x="56" y="1184" font-family="${fontFamily}" font-size="21" font-weight="500" fill="#555555">資料來源：${escapeXml(sourcesText)}  ·  查詢區間：${escapeXml(rangeText)}</text>`,
   );
@@ -930,7 +946,8 @@ function renderLandscapeContent(
 function renderPortraitContent(
   forecast: SynthesizedForecastResponse,
   fontFamily: string,
-  deviceFooter?: KindleRenderFooterStatus,
+  deviceFooter: KindleRenderFooterStatus | undefined,
+  fallbackFooterLabel: string,
 ): string {
   const W = KINDLE_PORTRAIT_WIDTH;
   const H = KINDLE_PORTRAIT_HEIGHT;
@@ -1129,7 +1146,7 @@ function renderPortraitContent(
 
   // Footer
   const sourcesText = collectUniqueSources(segments);
-  const rightFooterText = buildDeviceFooterLabel(deviceFooter, 'Kindle Paperwhite 5 · 1236×1648');
+  const rightFooterText = buildDeviceFooterLabel(deviceFooter, fallbackFooterLabel);
   parts.push(
     `<text x="56" y="1616" font-family="${fontFamily}" font-size="20" font-weight="500" fill="#555555">來源：${escapeXml(sourcesText)} · ${escapeXml(formatShortRangeFooter(forecast.dateRange.start, forecast.dateRange.end))}</text>`,
   );
@@ -1140,12 +1157,91 @@ function renderPortraitContent(
   return parts.join('\n');
 }
 
+interface ResolvedDisplaySpec {
+  deviceProfileId: EinkDeviceProfileId | 'custom';
+  deviceLabel: string;
+  portraitWidth: number;
+  portraitHeight: number;
+  landscapeWidth: number;
+  landscapeHeight: number;
+}
+
+function isValidCustomDimension(value: number | undefined): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= EINK_CUSTOM_DIMENSION_MIN &&
+    value <= EINK_CUSTOM_DIMENSION_MAX
+  );
+}
+
+function resolveDisplaySpec(options: KindleRenderOptions): ResolvedDisplaySpec {
+  const hasWidth = options.width !== undefined;
+  const hasHeight = options.height !== undefined;
+
+  if (hasWidth || hasHeight) {
+    if (!isValidCustomDimension(options.width) || !isValidCustomDimension(options.height)) {
+      throw new RangeError(
+        `Custom e-ink width and height must both be integers between ${EINK_CUSTOM_DIMENSION_MIN} and ${EINK_CUSTOM_DIMENSION_MAX}`,
+      );
+    }
+    const portraitWidth = Math.min(options.width, options.height);
+    const portraitHeight = Math.max(options.width, options.height);
+    return {
+      deviceProfileId: 'custom',
+      deviceLabel: options.deviceLabel?.trim() || 'Custom E-Ink',
+      portraitWidth,
+      portraitHeight,
+      landscapeWidth: portraitHeight,
+      landscapeHeight: portraitWidth,
+    };
+  }
+
+  const profile =
+    options.deviceProfileId !== undefined
+      ? findEinkDeviceProfileById(options.deviceProfileId)
+      : getDefaultEinkDeviceProfile();
+
+  if (!profile) {
+    throw new RangeError(`Unknown e-ink device profile "${String(options.deviceProfileId)}"`);
+  }
+
+  return {
+    deviceProfileId: profile.id,
+    deviceLabel: options.deviceLabel?.trim() || profile.label,
+    portraitWidth: profile.portraitWidth,
+    portraitHeight: profile.portraitHeight,
+    landscapeWidth: profile.portraitHeight,
+    landscapeHeight: profile.portraitWidth,
+  };
+}
+
 /**
- * 將綜合氣象預報資料渲染為 Kindle Paperwhite 5 專用 SVG。
- * - `landscape-right`（預設，USB 孔在右側）：內部以 1648×1236 排版，並旋轉 90° 輸出為 1236×1648 以直接寫入 Kindle framebuffer。
- * - `landscape-left`（USB 孔在左側）：內部以 1648×1236 排版，旋轉 -90° 輸出為 1236×1648。
- * - `portrait`：直接輸出 1236×1648。
- * - 若 `preview: true`，橫式將略過裝置旋轉，直接輸出正向 1648×1236 便於瀏覽器檢視。
+ * 計算從標準排版畫布（baseW × baseH）等比置中縮放至目標畫布（targetW × targetH）之 SVG transform。
+ * 若目標尺寸與標準畫布完全相同則回傳 null，確保預設 Kindle Paperwhite 5 輸出零額外包層。
+ */
+function buildFittedTransform(
+  baseW: number,
+  baseH: number,
+  targetW: number,
+  targetH: number,
+): string | null {
+  if (baseW === targetW && baseH === targetH) {
+    return null;
+  }
+  const scale = Math.min(targetW / baseW, targetH / baseH);
+  const offsetX = (targetW - baseW * scale) / 2;
+  const offsetY = (targetH - baseH * scale) / 2;
+  return `translate(${offsetX.toFixed(2)}, ${offsetY.toFixed(2)}) scale(${scale.toFixed(6)})`;
+}
+
+/**
+ * 將綜合氣象預報資料渲染為電子紙專用向量 SVG（支援多種裝置解析度 Profile 與自訂尺寸）。
+ * - 預設規格為 Kindle Paperwhite 5（1236×1648）；另支援 Kobo Clara 2E（1072×1448）等多種裝置。
+ * - `landscape-right`（預設，USB 孔在右側）：內部以標準 1648×1236 橫式排版，等比置中並旋轉 90° 輸出為裝置直式原生像素。
+ * - `landscape-left`（USB 孔在左側）：內部以標準 1648×1236 橫式排版，等比置中並旋轉 -90° 輸出為裝置直式原生像素。
+ * - `portrait`：以標準 1236×1648 直式排版等比置中輸出為裝置直式原生像素。
+ * - 若 `preview: true`，橫式將略過裝置旋轉，直接輸出正向橫式尺寸（landscapeWidth × landscapeHeight）便於瀏覽器或橫向 framebuffer 檢視。
  */
 export function renderKindleWeatherSvg(
   forecast: SynthesizedForecastResponse,
@@ -1154,59 +1250,114 @@ export function renderKindleWeatherSvg(
   const orientation: KindleOrientation = options.orientation ?? 'landscape-right';
   const fontFamily = options.fontFamily ?? DEFAULT_FONT_FAMILY;
   const preview = options.preview === true;
+  const spec = resolveDisplaySpec(options);
 
   if (orientation === 'portrait') {
-    const body = renderPortraitContent(forecast, fontFamily, options.deviceFooter);
-    const svg = [
-      `<svg xmlns="http://www.w3.org/2000/svg" width="${KINDLE_PORTRAIT_WIDTH}" height="${KINDLE_PORTRAIT_HEIGHT}" viewBox="0 0 ${KINDLE_PORTRAIT_WIDTH} ${KINDLE_PORTRAIT_HEIGHT}">`,
-      body,
-      '</svg>',
-    ].join('\n');
+    const fallbackFooter = `${spec.deviceLabel} · ${spec.portraitWidth}×${spec.portraitHeight}`;
+    const body = renderPortraitContent(forecast, fontFamily, options.deviceFooter, fallbackFooter);
+    const fitTransform = buildFittedTransform(
+      KINDLE_PORTRAIT_WIDTH,
+      KINDLE_PORTRAIT_HEIGHT,
+      spec.portraitWidth,
+      spec.portraitHeight,
+    );
+    const svg = fitTransform
+      ? [
+          `<svg xmlns="http://www.w3.org/2000/svg" width="${spec.portraitWidth}" height="${spec.portraitHeight}" viewBox="0 0 ${spec.portraitWidth} ${spec.portraitHeight}">`,
+          `<rect x="0" y="0" width="${spec.portraitWidth}" height="${spec.portraitHeight}" fill="#FFFFFF"/>`,
+          `<g transform="${fitTransform}">`,
+          body,
+          '</g>',
+          '</svg>',
+        ].join('\n')
+      : [
+          `<svg xmlns="http://www.w3.org/2000/svg" width="${spec.portraitWidth}" height="${spec.portraitHeight}" viewBox="0 0 ${spec.portraitWidth} ${spec.portraitHeight}">`,
+          body,
+          '</svg>',
+        ].join('\n');
     return {
       svg,
-      width: KINDLE_PORTRAIT_WIDTH,
-      height: KINDLE_PORTRAIT_HEIGHT,
+      width: spec.portraitWidth,
+      height: spec.portraitHeight,
       orientation,
       rotatedForDevice: false,
+      deviceProfileId: spec.deviceProfileId,
+      deviceLabel: spec.deviceLabel,
     };
   }
 
-  const landscapeBody = renderLandscapeContent(forecast, fontFamily, options.deviceFooter);
+  const fallbackFooter = `${spec.deviceLabel} · ${spec.landscapeWidth}×${spec.landscapeHeight}`;
+  const landscapeBody = renderLandscapeContent(
+    forecast,
+    fontFamily,
+    options.deviceFooter,
+    fallbackFooter,
+  );
+  const fitTransform = buildFittedTransform(
+    KINDLE_LANDSCAPE_WIDTH,
+    KINDLE_LANDSCAPE_HEIGHT,
+    spec.landscapeWidth,
+    spec.landscapeHeight,
+  );
 
   if (preview) {
-    const svg = [
-      `<svg xmlns="http://www.w3.org/2000/svg" width="${KINDLE_LANDSCAPE_WIDTH}" height="${KINDLE_LANDSCAPE_HEIGHT}" viewBox="0 0 ${KINDLE_LANDSCAPE_WIDTH} ${KINDLE_LANDSCAPE_HEIGHT}">`,
-      landscapeBody,
-      '</svg>',
-    ].join('\n');
+    const svg = fitTransform
+      ? [
+          `<svg xmlns="http://www.w3.org/2000/svg" width="${spec.landscapeWidth}" height="${spec.landscapeHeight}" viewBox="0 0 ${spec.landscapeWidth} ${spec.landscapeHeight}">`,
+          `<rect x="0" y="0" width="${spec.landscapeWidth}" height="${spec.landscapeHeight}" fill="#FFFFFF"/>`,
+          `<g transform="${fitTransform}">`,
+          landscapeBody,
+          '</g>',
+          '</svg>',
+        ].join('\n')
+      : [
+          `<svg xmlns="http://www.w3.org/2000/svg" width="${spec.landscapeWidth}" height="${spec.landscapeHeight}" viewBox="0 0 ${spec.landscapeWidth} ${spec.landscapeHeight}">`,
+          landscapeBody,
+          '</svg>',
+        ].join('\n');
     return {
       svg,
-      width: KINDLE_LANDSCAPE_WIDTH,
-      height: KINDLE_LANDSCAPE_HEIGHT,
+      width: spec.landscapeWidth,
+      height: spec.landscapeHeight,
       orientation,
       rotatedForDevice: false,
+      deviceProfileId: spec.deviceProfileId,
+      deviceLabel: spec.deviceLabel,
     };
   }
 
-  // 旋轉至 Kindle 原生直式 framebuffer 尺寸 (1236 × 1648)
-  const transform =
+  // 旋轉至裝置原生直式 framebuffer 尺寸 (portraitWidth × portraitHeight)
+  const rotateTransform =
     orientation === 'landscape-right'
-      ? `translate(${KINDLE_PORTRAIT_WIDTH}, 0) rotate(90)`
-      : `translate(0, ${KINDLE_PORTRAIT_HEIGHT}) rotate(-90)`;
+      ? `translate(${spec.portraitWidth}, 0) rotate(90)`
+      : `translate(0, ${spec.portraitHeight}) rotate(-90)`;
 
-  const svg = [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${KINDLE_PORTRAIT_WIDTH}" height="${KINDLE_PORTRAIT_HEIGHT}" viewBox="0 0 ${KINDLE_PORTRAIT_WIDTH} ${KINDLE_PORTRAIT_HEIGHT}">`,
-    `<g transform="${transform}">`,
-    landscapeBody,
-    '</g>',
-    '</svg>',
-  ].join('\n');
+  const svg = fitTransform
+    ? [
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${spec.portraitWidth}" height="${spec.portraitHeight}" viewBox="0 0 ${spec.portraitWidth} ${spec.portraitHeight}">`,
+        `<rect x="0" y="0" width="${spec.portraitWidth}" height="${spec.portraitHeight}" fill="#FFFFFF"/>`,
+        `<g transform="${rotateTransform}">`,
+        `<g transform="${fitTransform}">`,
+        landscapeBody,
+        '</g>',
+        '</g>',
+        '</svg>',
+      ].join('\n')
+    : [
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${spec.portraitWidth}" height="${spec.portraitHeight}" viewBox="0 0 ${spec.portraitWidth} ${spec.portraitHeight}">`,
+        `<g transform="${rotateTransform}">`,
+        landscapeBody,
+        '</g>',
+        '</svg>',
+      ].join('\n');
 
   return {
     svg,
-    width: KINDLE_PORTRAIT_WIDTH,
-    height: KINDLE_PORTRAIT_HEIGHT,
+    width: spec.portraitWidth,
+    height: spec.portraitHeight,
     orientation,
     rotatedForDevice: true,
+    deviceProfileId: spec.deviceProfileId,
+    deviceLabel: spec.deviceLabel,
   };
 }

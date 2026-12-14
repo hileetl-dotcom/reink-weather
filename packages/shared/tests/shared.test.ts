@@ -4,7 +4,11 @@ import {
   CWA_COUNTY_DATASET_IDS,
   CreateDefaultLocationRequestSchema,
   CreateScheduleEventRequestSchema,
+  DEFAULT_EINK_DEVICE_PROFILE_ID,
   DefaultLocationSchema,
+  EINK_DEVICE_PROFILES,
+  EinkDeviceProfileSchema,
+  EinkDeviceProfilesListResponseSchema,
   KindleDeviceStatusSchema,
   KindleFrontlightRequestSchema,
   KindleKioskRequestSchema,
@@ -27,6 +31,7 @@ import {
   UpdateProviderConfigRequestSchema,
   UpdateScheduleEventRequestSchema,
   findCwaCountyDatasets,
+  findEinkDeviceProfileById,
   findTaiwanCountyById,
   findTaiwanCountyByName,
   findTaiwanLocationById,
@@ -34,6 +39,7 @@ import {
   findTaiwanTownshipById,
   findTaiwanTownshipByName,
   findTaiwanTownshipsByCounty,
+  getDefaultEinkDeviceProfile,
   normalizeTaiwanCountyName,
 } from '../src/index.js';
 
@@ -429,5 +435,34 @@ describe('@weather/shared - Zod schemas', () => {
         reason: 'server_stop',
       }).event,
     ).toBe('stopped');
+  });
+
+  it('defines valid e-ink device profiles including Kindle PW5 and Kobo Clara 2E', () => {
+    expect(DEFAULT_EINK_DEVICE_PROFILE_ID).toBe('kindle-pw5');
+    expect(getDefaultEinkDeviceProfile().id).toBe('kindle-pw5');
+
+    const ids = new Set<string>();
+    for (const profile of EINK_DEVICE_PROFILES) {
+      const parsed = EinkDeviceProfileSchema.parse(profile);
+      expect(parsed.portraitWidth).toBeLessThanOrEqual(parsed.portraitHeight);
+      ids.add(parsed.id);
+    }
+    expect(ids.size).toBe(EINK_DEVICE_PROFILES.length);
+
+    const clara = findEinkDeviceProfileById(' KOBO-CLARA-2E ');
+    expect(clara).toMatchObject({
+      id: 'kobo-clara-2e',
+      brand: 'kobo',
+      portraitWidth: 1072,
+      portraitHeight: 1448,
+      ppi: 300,
+    });
+    expect(findEinkDeviceProfileById('nonexistent-device')).toBeUndefined();
+
+    const listResponse = EinkDeviceProfilesListResponseSchema.parse({
+      defaultProfileId: DEFAULT_EINK_DEVICE_PROFILE_ID,
+      items: [...EINK_DEVICE_PROFILES],
+    });
+    expect(listResponse.items.length).toBeGreaterThanOrEqual(5);
   });
 });

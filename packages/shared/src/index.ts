@@ -6,6 +6,16 @@ export {
   CreateScheduleEventRequestSchema,
   DefaultLocationSchema,
   DefaultLocationsListResponseSchema,
+  EINK_CUSTOM_DIMENSION_MAX,
+  EINK_CUSTOM_DIMENSION_MIN,
+  EINK_DEVICE_BRANDS,
+  EINK_DEVICE_PROFILE_IDS,
+  EINK_ORIENTATIONS,
+  EinkDeviceBrandSchema,
+  EinkDeviceProfileIdSchema,
+  EinkDeviceProfileSchema,
+  EinkDeviceProfilesListResponseSchema,
+  EinkOrientationSchema,
   EventSourceSchema,
   HealthResponseSchema,
   KINDLE_ORIENTATIONS,
@@ -65,6 +75,11 @@ export {
   type CreateScheduleEventRequest,
   type DefaultLocation,
   type DefaultLocationsListResponse,
+  type EinkDeviceBrand,
+  type EinkDeviceProfile,
+  type EinkDeviceProfileId,
+  type EinkDeviceProfilesListResponse,
+  type EinkOrientation,
   type EventSource,
   type HealthResponse,
   type KindleDeviceMode,
@@ -111,6 +126,13 @@ export {
   type UpdateScheduleEventRequest,
   type WeatherCondition,
 } from './schemas.js';
+
+export {
+  DEFAULT_EINK_DEVICE_PROFILE_ID,
+  EINK_DEVICE_PROFILES,
+  findEinkDeviceProfileById,
+  getDefaultEinkDeviceProfile,
+} from './eink-profiles.js';
 
 export {
   TAIWAN_COUNTIES,

@@ -685,3 +685,48 @@ export const KindlePullReportResponseSchema = z.object({
 });
 
 export type KindlePullReportResponse = z.infer<typeof KindlePullReportResponseSchema>;
+
+/** 電子紙螢幕擺放方向（與 KindleOrientation 完全相容） */
+export const EINK_ORIENTATIONS = KINDLE_ORIENTATIONS;
+export const EinkOrientationSchema = KindleOrientationSchema;
+export type EinkOrientation = KindleOrientation;
+
+/** 電子紙裝置品牌分類 */
+export const EINK_DEVICE_BRANDS = ['kindle', 'kobo', 'generic'] as const;
+export const EinkDeviceBrandSchema = z.enum(EINK_DEVICE_BRANDS);
+export type EinkDeviceBrand = z.infer<typeof EinkDeviceBrandSchema>;
+
+/** 內建電子紙裝置解析度規格 ID */
+export const EINK_DEVICE_PROFILE_IDS = [
+  'kindle-pw5',
+  'kobo-clara-2e',
+  'kobo-libra-2',
+  'eink-6in-300',
+  'eink-8in-300',
+] as const;
+export const EinkDeviceProfileIdSchema = z.enum(EINK_DEVICE_PROFILE_IDS);
+export type EinkDeviceProfileId = z.infer<typeof EinkDeviceProfileIdSchema>;
+
+/** 自訂電子紙渲染解析度邊界（避免過小跑版或過大耗盡記憶體） */
+export const EINK_CUSTOM_DIMENSION_MIN = 400;
+export const EINK_CUSTOM_DIMENSION_MAX = 3000;
+
+/** 單一電子紙裝置解析度規格 */
+export const EinkDeviceProfileSchema = z.object({
+  id: EinkDeviceProfileIdSchema,
+  label: z.string().min(1),
+  brand: EinkDeviceBrandSchema,
+  portraitWidth: z.number().int().min(EINK_CUSTOM_DIMENSION_MIN).max(EINK_CUSTOM_DIMENSION_MAX),
+  portraitHeight: z.number().int().min(EINK_CUSTOM_DIMENSION_MIN).max(EINK_CUSTOM_DIMENSION_MAX),
+  ppi: z.number().int().positive(),
+  screenInches: z.number().positive(),
+  description: z.string().min(1),
+});
+export type EinkDeviceProfile = z.infer<typeof EinkDeviceProfileSchema>;
+
+/** GET /api/render/profiles 回應格式 */
+export const EinkDeviceProfilesListResponseSchema = z.object({
+  defaultProfileId: EinkDeviceProfileIdSchema,
+  items: z.array(EinkDeviceProfileSchema),
+});
+export type EinkDeviceProfilesListResponse = z.infer<typeof EinkDeviceProfilesListResponseSchema>;
