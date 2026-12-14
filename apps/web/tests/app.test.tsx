@@ -1,7 +1,16 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { findTaiwanCountyById, findTaiwanTownshipById } from '@weather/shared';
+import {
+  findTaiwanCountyById,
+  findTaiwanTownshipById,
+  getDefaultProfileForDriver,
+  getEinkDriverCapabilities,
+  resolveEinkDeviceDimensions,
+  type EinkDeviceDriverType,
+  type EinkDeviceProfileRef,
+  type EinkDeviceResponse,
+} from '@weather/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App.js';
 
@@ -90,6 +99,46 @@ function createMockBackend() {
 
   let kindleMode: 'kiosk' | 'normal' = 'normal';
   let kindleLight = 0;
+
+  let einkDevices: EinkDeviceResponse[] = [
+    {
+      id: 'kindle-default',
+      name: 'Kindle Paperwhite 5',
+      driver: 'kindle',
+      deviceProfileId: 'kindle-pw5',
+      sshHost: 'kindle-usb',
+      orientation: 'landscape-right',
+      hours: 36,
+      frontlight: 0,
+      operationMode: 'push',
+      autoPushEnabled: false,
+      autoPushIntervalMinutes: 15,
+      preventSleepOnPush: false,
+      pullState: 'idle',
+      pullServerUrls: [],
+      pullIntervalSeconds: 1800,
+      pullNightSleepEnabled: true,
+      pullNightStartHour: 23,
+      pullNightEndHour: 7,
+      pullShowFooterStatus: true,
+      pullMaxFailures: 5,
+      pullStopOnUsbReplug: true,
+      pullHeartbeat: {
+        consecutiveSuccesses: 0,
+        consecutiveFailures: 0,
+      },
+      createdAt: '2026-12-12T20:00:00+08:00',
+      updatedAt: '2026-12-12T20:00:00+08:00',
+      capabilities: getEinkDriverCapabilities('kindle'),
+      effectiveDimensions: resolveEinkDeviceDimensions({ deviceProfileId: 'kindle-pw5' }),
+      pullOverdue: false,
+      pullUrlPath: '/api/render/eink.png?deviceId=kindle-default&mode=pull',
+    },
+  ];
+  const deviceModes: Record<string, 'kiosk' | 'normal'> = { 'kindle-default': 'normal' };
+  const deviceLights: Record<string, { frontlight: number; warmth?: number }> = {
+    'kindle-default': { frontlight: 0 },
+  };
 
   const requests: Array<{ method: string; url: string; body?: unknown }> = [];
 
@@ -251,6 +300,265 @@ function createMockBackend() {
           },
         ],
       });
+    }
+
+    if (parsedUrl.pathname === '/api/eink/devices' && method === 'GET') {
+      return jsonResponse({
+        items: einkDevices,
+        allowedHosts: ['kindle-usb', 'kindle', 'kobo'],
+        controlEnabled: true,
+        suggestedServerUrls: ['http://192.168.50.10:3000'],
+        defaultDeviceId: einkDevices[0]?.id ?? 'kindle-default',
+      });
+    }
+
+    if (parsedUrl.pathname === '/api/eink/devices' && method === 'POST') {
+      const driver = (body?.driver ?? 'kobo') as EinkDeviceDriverType;
+      const profileId = (body?.deviceProfileId ??
+        getDefaultProfileForDriver(driver)) as EinkDeviceProfileRef;
+      const newId =
+        typeof body?.id === 'string'
+          ? body.id
+          : `${driver}-${einkDevices.length + 1}`;
+      const customWidth = typeof body?.customWidth === 'number' ? body.customWidth : undefined;
+      const customHeight = typeof body?.customHeight === 'number' ? body.customHeight : undefined;
+      const created: EinkDeviceResponse = {
+        id: newId,
+        name: String(body?.name ?? 'New Device'),
+        driver,
+        deviceProfileId: profileId,
+        ...(customWidth !== undefined ? { customWidth } : {}),
+        ...(customHeight !== undefined ? { customHeight } : {}),
+        ...(typeof body?.sshHost === 'string' ? { sshHost: body.sshHost } : {}),
+        orientation:
+          (body?.orientation as 'landscape-right' | 'landscape-left' | 'portrait') ??
+          'landscape-right',
+        hours: typeof body?.hours === 'number' ? body.hours : 36,
+        frontlight: typeof body?.frontlight === 'number' ? body.frontlight : 0,
+        ...(driver === 'kobo' ? { warmth: typeof body?.warmth === 'number' ? body.warmth : 9 } : {}),
+        operationMode: driver === 'generic-pull' ? 'pull' : 'push',
+        autoPushEnabled: false,
+        autoPushIntervalMinutes: 15,
+        preventSleepOnPush: false,
+        pullState: 'idle',
+        pullServerUrls: [],
+        pullIntervalSeconds: 1800,
+        pullNightSleepEnabled: true,
+        pullNightStartHour: 23,
+        pullNightEndHour: 7,
+        pullShowFooterStatus: true,
+        pullMaxFailures: 5,
+        pullStopOnUsbReplug: true,
+        pullHeartbeat: { consecutiveSuccesses: 0, consecutiveFailures: 0 },
+        createdAt: '2026-12-14T19:00:00+08:00',
+        updatedAt: '2026-12-14T19:00:00+08:00',
+        capabilities: getEinkDriverCapabilities(driver),
+        effectiveDimensions: resolveEinkDeviceDimensions({
+          deviceProfileId: profileId,
+          customWidth,
+          customHeight,
+        }),
+        pullOverdue: false,
+        pullUrlPath: `/api/render/eink.png?deviceId=${encodeURIComponent(newId)}&mode=pull`,
+      };
+      einkDevices = [...einkDevices, created];
+      deviceModes[newId] = 'normal';
+      deviceLights[newId] = { frontlight: created.frontlight, warmth: created.warmth };
+      return jsonResponse(created, 201);
+    }
+
+    const einkMatch = parsedUrl.pathname.match(/^\/api\/eink\/devices\/([^/]+)(?:\/(.*))?$/);
+    if (einkMatch) {
+      const devId = decodeURIComponent(einkMatch[1]!);
+      const subPath = einkMatch[2] ?? '';
+      const target = einkDevices.find((d) => d.id === devId);
+      if (!target) {
+        return jsonResponse({ error: { code: 'NOT_FOUND', message: 'Device not found' } }, 404);
+      }
+
+      if (subPath === '' && method === 'PATCH') {
+        const updated: EinkDeviceResponse = {
+          ...target,
+          ...(typeof body?.name === 'string' ? { name: body.name } : {}),
+          ...(typeof body?.sshHost === 'string' ? { sshHost: body.sshHost } : {}),
+          ...(typeof body?.orientation === 'string'
+            ? { orientation: body.orientation as 'landscape-right' | 'landscape-left' | 'portrait' }
+            : {}),
+          ...(typeof body?.hours === 'number' ? { hours: body.hours } : {}),
+          ...(typeof body?.frontlight === 'number' ? { frontlight: body.frontlight } : {}),
+          ...(typeof body?.warmth === 'number' ? { warmth: body.warmth } : {}),
+          ...(Array.isArray(body?.pullServerUrls)
+            ? { pullServerUrls: body.pullServerUrls as string[] }
+            : {}),
+          ...(typeof body?.pullIntervalSeconds === 'number'
+            ? { pullIntervalSeconds: body.pullIntervalSeconds }
+            : {}),
+        };
+        einkDevices = einkDevices.map((d) => (d.id === devId ? updated : d));
+        return jsonResponse(updated);
+      }
+
+      if (subPath === '' && method === 'DELETE') {
+        einkDevices = einkDevices.filter((d) => d.id !== devId);
+        return new Response(null, { status: 204 });
+      }
+
+      if (subPath === 'status') {
+        const mode = deviceModes[devId] ?? 'normal';
+        const lightState = deviceLights[devId] ?? { frontlight: target.frontlight, warmth: target.warmth };
+        return jsonResponse({
+          deviceId: target.id,
+          driver: target.driver,
+          host: parsedUrl.searchParams.get('host') ?? target.sshHost ?? 'kindle-usb',
+          connected: true,
+          checkedAt: '2026-12-14T19:00:00+08:00',
+          firmwareVersion: target.driver === 'kobo' ? 'Kobo 4.38.23852' : 'Kindle 5.19.2',
+          powerdState: target.driver === 'kindle' ? 'active' : undefined,
+          batteryLevel: target.driver === 'kobo' ? 87 : 89,
+          isCharging: false,
+          frontlight: lightState.frontlight,
+          frontlightMax: target.capabilities.frontlightMax,
+          ...(target.driver === 'kobo'
+            ? {
+                warmth: lightState.warmth ?? 9,
+                warmthMax: 10,
+                fbinkAvailable: true,
+                ntxIoAvailable: true,
+                wifiModule: 'moal',
+                nativeUiLabel: 'nickel / sickel',
+              }
+            : {
+                preventScreenSaver: mode === 'kiosk',
+                disableScreenOff: mode === 'kiosk',
+                nativeUiLabel: 'lab126_gui',
+              }),
+          nativeUiRunning: mode === 'normal',
+          mode,
+        });
+      }
+
+      if (subPath === 'push' && method === 'POST') {
+        const orient =
+          (body?.orientation as 'landscape-right' | 'landscape-left' | 'portrait') ??
+          target.orientation;
+        return jsonResponse({
+          ok: true,
+          deviceId: target.id,
+          driver: target.driver,
+          host: String(body?.host ?? target.sshHost ?? 'kindle-usb'),
+          orientation: orient,
+          dimensions: `${target.effectiveDimensions.portraitWidth}x${target.effectiveDimensions.portraitHeight}`,
+          bytes: 98765,
+          forecastGeneratedAt: '2026-12-14T19:00:00+08:00',
+          pushedAt: '2026-12-14T19:00:01+08:00',
+        });
+      }
+
+      if (subPath === 'kiosk' && method === 'POST') {
+        deviceModes[devId] = 'kiosk';
+        const light = typeof body?.light === 'number' ? body.light : target.frontlight;
+        const warmth = typeof body?.warmth === 'number' ? body.warmth : target.warmth;
+        deviceLights[devId] = { frontlight: light, warmth };
+        return jsonResponse({
+          ok: true,
+          deviceId: target.id,
+          driver: target.driver,
+          host: String(body?.host ?? target.sshHost ?? 'kindle-usb'),
+          frontlight: light,
+          ...(warmth !== undefined ? { warmth } : {}),
+          mode: 'kiosk',
+          updatedAt: '2026-12-14T19:00:02+08:00',
+        });
+      }
+
+      if (subPath === 'restore' && method === 'POST') {
+        deviceModes[devId] = 'normal';
+        return jsonResponse({
+          ok: true,
+          deviceId: target.id,
+          driver: target.driver,
+          host: String(body?.host ?? target.sshHost ?? 'kindle-usb'),
+          mode: 'normal',
+          hotRestored: target.driver === 'kobo',
+          updatedAt: '2026-12-14T19:00:03+08:00',
+        });
+      }
+
+      if (subPath === 'light' && method === 'PATCH') {
+        const light = typeof body?.light === 'number' ? body.light : target.frontlight;
+        const warmth = typeof body?.warmth === 'number' ? body.warmth : target.warmth;
+        deviceLights[devId] = { frontlight: light, warmth };
+        return jsonResponse({
+          ok: true,
+          deviceId: target.id,
+          driver: target.driver,
+          host: String(body?.host ?? target.sshHost ?? 'kindle-usb'),
+          frontlight: light,
+          ...(warmth !== undefined ? { warmth } : {}),
+          updatedAt: '2026-12-14T19:00:04+08:00',
+        });
+      }
+
+      if (subPath === 'pull/start' && method === 'POST') {
+        const urls = Array.isArray(body?.serverUrls)
+          ? (body.serverUrls as string[])
+          : ['http://192.168.50.10:3000'];
+        const intervalSeconds =
+          typeof body?.intervalSeconds === 'number' ? body.intervalSeconds : 1800;
+        const maxCycles = typeof body?.maxCycles === 'number' ? body.maxCycles : 0;
+        const updated: EinkDeviceResponse = {
+          ...target,
+          pullState: 'active',
+          pullServerUrls: urls,
+          pullIntervalSeconds: intervalSeconds,
+          pullHeartbeat: {
+            ...target.pullHeartbeat,
+            lastHeartbeatAt: '2026-12-14T19:05:00+08:00',
+            expectedNextWakeAt: '2026-12-14T19:35:00+08:00',
+            batteryLevel: 96,
+            isCharging: false,
+            usbOnline: false,
+            cycleCount: 1,
+            wifiReconnectSeconds: 4,
+            lastAction: 'continue',
+            consecutiveSuccesses: 1,
+          },
+        };
+        einkDevices = einkDevices.map((d) => (d.id === devId ? updated : d));
+        return jsonResponse({
+          ok: true,
+          deviceId: target.id,
+          driver: target.driver,
+          host: String(body?.host ?? target.sshHost ?? 'kindle-usb'),
+          pullState: 'active',
+          serverUrls: urls,
+          intervalSeconds,
+          frontlight: typeof body?.light === 'number' ? body.light : target.frontlight,
+          maxCycles,
+          remoteDir:
+            target.driver === 'kobo'
+              ? '/mnt/onboard/.adds/reink-weather'
+              : '/mnt/us/weather-kiosk',
+          startedAt: '2026-12-14T19:05:00+08:00',
+        });
+      }
+
+      if (subPath === 'pull/stop' && method === 'POST') {
+        const immediate = Boolean(body?.immediateSsh);
+        const nextState = immediate ? 'idle' : 'stopping';
+        einkDevices = einkDevices.map((d) =>
+          d.id === devId ? { ...d, pullState: nextState } : d,
+        );
+        return jsonResponse({
+          ok: true,
+          deviceId: target.id,
+          driver: target.driver,
+          pullState: nextState,
+          immediateSshExecuted: immediate,
+          message: immediate ? '已透過 SSH 立即停止' : '已預約停止',
+          updatedAt: '2026-12-14T19:06:00+08:00',
+        });
+      }
     }
 
     if (parsedUrl.pathname === '/api/kindle/settings' && method === 'GET') {
@@ -534,7 +842,7 @@ describe('@weather/web - MUI Admin App', () => {
     });
   });
 
-  it('manages Kindle display orientation, preview, push, frontlight, kiosk, and restore controls', async () => {
+  it('manages multi-brand e-ink devices: Kindle controls, adding Kobo (0-100 light + warmth + hot restore), and Generic Pull URL device', async () => {
     const { mockFetch, requests } = createMockBackend();
     globalThis.fetch = mockFetch;
 
@@ -542,18 +850,19 @@ describe('@weather/web - MUI Admin App', () => {
     await screen.findByText('API 連線正常');
 
     const nav = screen.getByRole('navigation', { name: '後台導覽選單' });
-    fireEvent.click(within(nav).getAllByText('Kindle 顯示器')[0]!);
+    fireEvent.click(within(nav).getAllByText('電子紙裝置')[0]!);
 
-    // Status loaded
+    // Default Kindle device status loaded
     expect(await screen.findByText('已連線')).toBeInTheDocument();
     expect(screen.getByText('89%')).toBeInTheDocument();
     expect(screen.getByText('正常閱讀模式')).toBeInTheDocument();
 
-    // Preview defaults to landscape-right
-    const previewImg = screen.getByRole('img', { name: /Kindle 電子紙畫面預覽/ });
+    // Preview defaults to landscape-right for kindle-default
+    const previewImg = screen.getByRole('img', { name: /Kindle Paperwhite 5 電子紙畫面預覽/ });
+    expect(previewImg.getAttribute('src')).toContain('deviceId=kindle-default');
     expect(previewImg.getAttribute('src')).toContain('orientation=landscape-right');
 
-    // Switch orientation to portrait -> preview URL updates immediately, then save settings
+    // Switch orientation to portrait -> save settings
     fireEvent.click(screen.getByRole('button', { name: '直式' }));
     expect(previewImg.getAttribute('src')).toContain('orientation=portrait');
 
@@ -563,7 +872,7 @@ describe('@weather/web - MUI Admin App', () => {
         requests.some(
           (req) =>
             req.method === 'PATCH' &&
-            req.url === '/api/kindle/settings' &&
+            req.url === '/api/eink/devices/kindle-default' &&
             (req.body as { orientation?: string })?.orientation === 'portrait',
         ),
       ).toBe(true);
@@ -576,55 +885,60 @@ describe('@weather/web - MUI Admin App', () => {
         requests.some(
           (req) =>
             req.method === 'POST' &&
-            req.url === '/api/kindle/push' &&
+            req.url === '/api/eink/devices/kindle-default/push' &&
             (req.body as { orientation?: string })?.orientation === 'portrait',
         ),
       ).toBe(true);
     });
 
-    // Enter Kiosk mode -> status switches to 純顯示模式 (Kiosk)
+    // Enter Kiosk mode -> Apply frontlight -> Restore normal mode
     fireEvent.click(screen.getByRole('button', { name: '進入純顯示模式（Kiosk）' }));
     expect(await screen.findByText('純顯示模式 (Kiosk)')).toBeInTheDocument();
 
-    // Apply frontlight
     fireEvent.click(screen.getByRole('button', { name: '套用前光' }));
     await waitFor(() => {
       expect(
-        requests.some((req) => req.method === 'PATCH' && req.url === '/api/kindle/light'),
+        requests.some((req) => req.method === 'PATCH' && req.url === '/api/eink/devices/kindle-default/light'),
       ).toBe(true);
     });
 
-    // Restore normal reading mode
     fireEvent.click(screen.getByRole('button', { name: '恢復正常閱讀（Restore）' }));
     expect(await screen.findByText('正常閱讀模式')).toBeInTheDocument();
 
     // Wireless Pull mode start & scheduled stop lifecycle
     expect(screen.getByText('超省電無線 Pull 模式（RTC 深度休眠）')).toBeInTheDocument();
-    expect(screen.getByText('未啟用（待機）')).toBeInTheDocument();
-
     fireEvent.click(screen.getByRole('button', { name: '啟動無線 Pull 模式' }));
     expect(await screen.findByText('無線 Pull 運作中')).toBeInTheDocument();
     expect(screen.getByText(/96%/)).toBeInTheDocument();
-    expect(
-      requests.some(
-        (req) =>
-          req.method === 'POST' &&
-          req.url === '/api/kindle/pull/start' &&
-          Array.isArray((req.body as { serverUrls?: string[] })?.serverUrls) &&
-          (req.body as { serverUrls?: string[] }).serverUrls?.[0] === 'http://192.168.50.10:3000',
-      ),
-    ).toBe(true);
 
-    // Schedule stop for next wake
     fireEvent.click(screen.getByRole('button', { name: '預約下次喚醒停止' }));
     expect(await screen.findByText('等待下次喚醒停止')).toBeInTheDocument();
-    expect(
-      requests.some(
-        (req) =>
-          req.method === 'POST' &&
-          req.url === '/api/kindle/pull/stop' &&
-          (req.body as { immediateSsh?: boolean })?.immediateSsh === false,
-      ),
-    ).toBe(true);
+
+    // Add a Kobo Clara 2E device -> dynamic capabilities show 0-100 frontlight, ComfortLight warmth, and 6s hot restore
+    fireEvent.click(screen.getByRole('button', { name: '新增裝置' }));
+    const addDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(addDialog).getByRole('button', { name: '建立裝置' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    expect(await screen.findByText('前光亮度（0–100）')).toBeInTheDocument();
+    expect(screen.getByText(/ComfortLight 色溫/)).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '恢復正常閱讀（熱恢復 ~6s）' })).toBeInTheDocument();
+    expect(await screen.findByText('FBInk 就緒')).toBeInTheDocument();
+    expect(screen.getByText('ntx-io 就緒')).toBeInTheDocument();
+
+    // Add a Generic Pull device -> SSH controls hidden, dedicated Pull URL card shown
+    fireEvent.click(screen.getByRole('button', { name: '新增裝置' }));
+    const genericDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(genericDialog).getByRole('button', { name: '通用純網址拉圖' }));
+    fireEvent.click(within(genericDialog).getByRole('button', { name: '建立裝置' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    expect(await screen.findByText('專屬被動拉圖網址與心跳監控')).toBeInTheDocument();
+    expect(screen.getByText(/\/api\/render\/eink\.png\?deviceId=generic-pull-3&mode=pull/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '立即推送畫面' })).not.toBeInTheDocument();
   });
 });

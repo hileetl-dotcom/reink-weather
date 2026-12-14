@@ -116,8 +116,18 @@
     - **Standalone 硬體前置 4/4 全數驗證**：於 macOS 以 `rustc` + `rust-lld` 免 Docker 交叉編譯 `345 KB` 靜態 `armv7-unknown-linux-musleabihf` Rust 執行檔（`ntx-io`）並於 Clara 2E（`glibc 2.11.1`）原生跑通；確認系統內建字型皆為 `QTE` 混淆格式（須打包開源 `.ttf`）；確認 `udev` 非侵入式開機自啟與冷開機／RTC 喚醒區分機制。
   - 定案 **ADR-011**（多品牌電子紙裝置管理架構：`eink_devices` + `EinkDeviceDriver` 能力旗標 + `kindle`/`kobo`/`generic-pull` 驅動模型），更新 `docs/00-discussion-draft.md`、`docs/03-standalone-mode-proposal.md`、`docs/02-roadmap-and-sessions.md` 並完成 `docs/handoff/SESSION-015-kobo-hardware-probe-and-adr.md`。
 
-### Session 016+（後續規劃）：多品牌電子紙實作、Standalone MVP 與部署最佳化
-- **軌道 A（Server-backed 多品牌電子紙裝置管理，依 ADR-011）**：`004_eink_devices` SQLite Migration（無痛遷移 `kindle_settings`）、`EinkDeviceDriver` 抽象與 `KoboDriver`（含 `ntx-io` / `wget` / `sickel`-first / 熱恢復與 Kobo RTC Pull 腳本生成器）、`/api/eink/devices/*` API、以及 MUI「電子紙裝置」多裝置管理分頁（支援新增 Kindle / Kobo / 通用純網址裝置）。
-- **軌道 B（Standalone 無伺服器獨立模式 MVP，詳見 [03-standalone-mode-proposal.md](./03-standalone-mode-proposal.md)）**：硬體前置已於 SESSION-015 全數通過，待決議是否與軌道 A 並行或接續立項 ADR-012（Rust `armv7-unknown-linux-musleabihf` 單一執行檔、內嵌開源繁體字型、Open-Meteo + 選填 CWA、30 秒冷開機長按 3 秒退出緩衝與 `.kobo/reink-restore` 逃生門）。
+### Session 016（已完成）：多品牌「電子紙裝置」後端架構、KoboDriver 與 MUI 管理分頁（ADR-011）
+- **產出**：
+  - `@weather/shared`：新增多品牌裝置模型（`EinkDeviceDriverType`：`kindle | kobo | generic-pull`、`EinkOperationMode`、`EinkDeviceCapabilities`、`EinkDeviceSchema`、`EinkDeviceResponseSchema`、CRUD／控制請求與回應 Schema），並於 `eink-profiles.ts` 提供 `getEinkDriverCapabilities`、`getDefaultProfileForDriver`、`resolveEinkDeviceDimensions`。
+  - `apps/api` 資料庫與驅動層：
+    - 新增 `004_eink_devices` SQLite Migration（自動無痛將既有 `kindle_settings` 遷移為 `kindle-default`）與 `EinkDeviceRepository`。
+    - 建立 `apps/api/src/services/eink/` 驅動抽象與三類驅動：`KindleDriver`、`KoboDriver`（含 BusyBox `wget -S` + `GET /pull/report` 免 `curl`、NXP `moal`/`ntx-io` 與舊款 `sdio_wifi_pwr.ko` 跨晶片 Wi-Fi 斷電、`sickel`-first 停用與 6 秒無重開機熱恢復）及 `GenericPullDriver`。
+    - 建立 `EinkDeviceController`（每台裝置獨立自動推圖排程與 Pull 心跳狀態機，支援 `EINK_ALLOWED_HOSTS` 向下相容合併 `KINDLE_ALLOWED_HOSTS`）。
+  - `apps/api` REST API：新增 `/api/eink/devices/*`（CRUD、`status`、`push`、`kiosk`、`restore`、`light`、`pull/start`、`pull/stop`、`pull/report`）與 `/api/render/eink.png?deviceId=` 多裝置獨立渲染與心跳追蹤，同時 100% 保留既有 `/api/kindle/*` 與 `/api/render/kindle.png` 向後相容。
+  - `apps/web` MUI 後台：升級側欄「Kindle 顯示器」為「電子紙裝置」多裝置管理分頁（`EinkDevicesView`、`AddEinkDeviceDialog`、`EinkPullPanel`），支援新增 Kindle / Kobo / 通用純網址裝置，並依 `device.capabilities` 動態呈現控制項（Kobo 顯示 0–100 前光＋ComfortLight 0–10 色溫＋6 秒熱恢復與 `FBInk`/`ntx-io` 狀態；通用純網址裝置隱藏 SSH 按鈕改呈現專屬拉圖 URL 複製卡）。
+  - 驗證：全倉 **164/164** 自動化測試、型別檢查與建置通過，並於實體 **Kobo Clara 2E（FW 4.38.23852）**完成端到端實機驗收（即時狀態、前光＋色溫控制、Kiosk＋`1072×1448` 推圖、免重開機熱恢復，以及純電池 2 輪無線 RTC `mem` 深度休眠 Pull：`RTC_WAKE rc=0 slept=15s` 誤差 0 秒、冷重連 12s、`wget -S` 一次拉圖成功並自動熱恢復原廠介面），詳見 `docs/handoff/SESSION-016-multi-device-eink-and-kobo-driver.md`。
+
+### Session 017+（後續規劃）：Standalone 無伺服器獨立模式 MVP 與部署最佳化
+- **軌道 B（Standalone 無伺服器獨立模式 MVP，詳見 [03-standalone-mode-proposal.md](./03-standalone-mode-proposal.md)）**：正式將提案升格為 ADR-012，建立 `devices/eink-standalone/` Rust Crate（`armv7-unknown-linux-musleabihf` 單一靜態執行檔、內嵌開源繁體字型、Open-Meteo + 選填 CWA、30 秒冷開機長按 3 秒退出緩衝與 `.kobo/reink-restore` 逃生門）。
 - Docker Compose 打包（API + SQLite Volume + Web）與輕量中文字型最佳化
 - 選擇性擴充（6 吋機選配大字模式、Google Calendar 整合維持低優先 opt-in、離線快取強化）

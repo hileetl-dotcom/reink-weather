@@ -3,6 +3,7 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { runMigrations } from './migrations.js';
 import { DefaultLocationRepository } from './repositories/default-location-repository.js';
+import { EinkDeviceRepository } from './repositories/eink-device-repository.js';
 import { ForecastCacheRepository } from './repositories/forecast-cache-repository.js';
 import { KindleSettingsRepository } from './repositories/kindle-settings-repository.js';
 import { ProviderConfigRepository } from './repositories/provider-config-repository.js';
@@ -29,6 +30,7 @@ export interface WeatherDatabase {
   readonly forecastCache: ForecastCacheRepository;
   readonly providerConfigs: ProviderConfigRepository;
   readonly kindleSettings: KindleSettingsRepository;
+  readonly einkDevices: EinkDeviceRepository;
   close(): void;
 }
 
@@ -66,6 +68,7 @@ export function createWeatherDatabase(options: OpenDatabaseOptions = {}): Weathe
     forecastCache: new ForecastCacheRepository(db, now),
     providerConfigs: new ProviderConfigRepository(db, now),
     kindleSettings: new KindleSettingsRepository(db, now),
+    einkDevices: new EinkDeviceRepository(db, now),
     close() {
       db.close();
     },

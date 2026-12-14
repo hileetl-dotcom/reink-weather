@@ -730,3 +730,355 @@ export const EinkDeviceProfilesListResponseSchema = z.object({
   items: z.array(EinkDeviceProfileSchema),
 });
 export type EinkDeviceProfilesListResponse = z.infer<typeof EinkDeviceProfilesListResponseSchema>;
+
+/** 多品牌電子紙裝置驅動類型（ADR-011） */
+export const EINK_DEVICE_DRIVERS = ['kindle', 'kobo', 'generic-pull'] as const;
+export const EinkDeviceDriverTypeSchema = z.enum(EINK_DEVICE_DRIVERS);
+export type EinkDeviceDriverType = z.infer<typeof EinkDeviceDriverTypeSchema>;
+
+/** 電子紙裝置運作模式（預留 standalone 獨立模式欄位） */
+export const EINK_OPERATION_MODES = ['push', 'pull', 'standalone'] as const;
+export const EinkOperationModeSchema = z.enum(EINK_OPERATION_MODES);
+export type EinkOperationMode = z.infer<typeof EinkOperationModeSchema>;
+
+/** 裝置解析度規格參照（內建規格 ID 或 custom 自訂尺寸） */
+export const EinkDeviceProfileRefSchema = z.union([
+  EinkDeviceProfileIdSchema,
+  z.literal('custom'),
+]);
+export type EinkDeviceProfileRef = z.infer<typeof EinkDeviceProfileRefSchema>;
+
+/** 電子紙裝置能力旗標（供後端檢查與 MUI 後台動態渲染控制項，ADR-011） */
+export const EinkDeviceCapabilitiesSchema = z.object({
+  canSshControl: z.boolean(),
+  canPush: z.boolean(),
+  canPullDeploy: z.boolean(),
+  canKiosk: z.boolean(),
+  canHotRestore: z.boolean(),
+  canFrontlight: z.boolean(),
+  frontlightMin: z.number().int().nonnegative(),
+  frontlightMax: z.number().int().nonnegative(),
+  canWarmth: z.boolean(),
+  warmthMin: z.number().int().nonnegative().optional(),
+  warmthMax: z.number().int().nonnegative().optional(),
+  canQueryStatus: z.boolean(),
+  canStandaloneDeploy: z.boolean(),
+});
+export type EinkDeviceCapabilities = z.infer<typeof EinkDeviceCapabilitiesSchema>;
+
+/** 裝置有效渲染尺寸摘要（原生直式寬×高） */
+export const EinkDeviceEffectiveDimensionsSchema = z.object({
+  portraitWidth: z.number().int().min(EINK_CUSTOM_DIMENSION_MIN).max(EINK_CUSTOM_DIMENSION_MAX),
+  portraitHeight: z.number().int().min(EINK_CUSTOM_DIMENSION_MIN).max(EINK_CUSTOM_DIMENSION_MAX),
+  label: z.string().min(1),
+});
+export type EinkDeviceEffectiveDimensions = z.infer<typeof EinkDeviceEffectiveDimensionsSchema>;
+
+const SAFE_DEVICE_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+
+/** 多品牌電子紙裝置持久化模型（對應 SQLite eink_devices） */
+export const EinkDeviceSchema = z.object({
+  id: z.string().trim().min(1).regex(SAFE_DEVICE_ID_REGEX, {
+    message: 'Device id must start with alphanumeric and contain only a-z, A-Z, 0-9, -, _',
+  }),
+  name: z.string().trim().min(1).max(80),
+  driver: EinkDeviceDriverTypeSchema,
+  deviceProfileId: EinkDeviceProfileRefSchema.default('kindle-pw5'),
+  customWidth: z.number().int().min(EINK_CUSTOM_DIMENSION_MIN).max(EINK_CUSTOM_DIMENSION_MAX).optional(),
+  customHeight: z.number().int().min(EINK_CUSTOM_DIMENSION_MIN).max(EINK_CUSTOM_DIMENSION_MAX).optional(),
+  sshHost: z.string().trim().min(1).optional(),
+  fbinkBin: z.string().trim().min(1).optional(),
+  remoteDir: z.string().trim().min(1).optional(),
+  orientation: EinkOrientationSchema.default('landscape-right'),
+  locationId: z.string().trim().min(1).optional(),
+  hours: z.number().int().min(1).max(168).default(36),
+  frontlight: z.number().int().min(0).max(100).default(0),
+  warmth: z.number().int().min(0).max(10).optional(),
+  operationMode: EinkOperationModeSchema.default('push'),
+  autoPushEnabled: z.boolean().default(false),
+  autoPushIntervalMinutes: z.number().int().min(1).max(1440).default(15),
+  preventSleepOnPush: z.boolean().default(false),
+  lastPushedAt: z.string().min(1).optional(),
+  lastPushError: z.string().min(1).optional(),
+  pullState: KindlePullStateSchema.default('idle'),
+  pullServerUrls: z.array(KindleServerUrlSchema).default([]),
+  pullIntervalSeconds: z.number().int().min(15).max(86400).default(1800),
+  pullNightSleepEnabled: z.boolean().default(true),
+  pullNightStartHour: z.number().int().min(0).max(23).default(23),
+  pullNightEndHour: z.number().int().min(0).max(23).default(7),
+  pullShowFooterStatus: z.boolean().default(true),
+  pullMaxFailures: z.number().int().min(1).max(20).default(5),
+  pullStopOnUsbReplug: z.boolean().default(true),
+  pullHeartbeat: KindlePullHeartbeatSchema.default({
+    consecutiveSuccesses: 0,
+    consecutiveFailures: 0,
+  }),
+  createdAt: z.string().min(1),
+  updatedAt: z.string().min(1),
+});
+export type EinkDevice = z.infer<typeof EinkDeviceSchema>;
+
+/** 單一電子紙裝置 API 回應（附加能力旗標、有效尺寸、逾時判定與專屬拉圖路徑） */
+export const EinkDeviceResponseSchema = EinkDeviceSchema.extend({
+  capabilities: EinkDeviceCapabilitiesSchema,
+  effectiveDimensions: EinkDeviceEffectiveDimensionsSchema,
+  pullOverdue: z.boolean().default(false),
+  pullUrlPath: z.string().min(1),
+});
+export type EinkDeviceResponse = z.infer<typeof EinkDeviceResponseSchema>;
+
+/** GET /api/eink/devices 列表回應 */
+export const EinkDevicesListResponseSchema = z.object({
+  items: z.array(EinkDeviceResponseSchema),
+  allowedHosts: z.array(z.string().min(1)),
+  controlEnabled: z.boolean(),
+  suggestedServerUrls: z.array(z.string().min(1)).default([]),
+  defaultDeviceId: z.string().min(1),
+});
+export type EinkDevicesListResponse = z.infer<typeof EinkDevicesListResponseSchema>;
+
+/** POST /api/eink/devices 新增電子紙裝置請求 */
+export const CreateEinkDeviceRequestSchema = z
+  .object({
+    id: z
+      .string()
+      .trim()
+      .min(1)
+      .regex(SAFE_DEVICE_ID_REGEX, {
+        message: 'Device id must start with alphanumeric and contain only a-z, A-Z, 0-9, -, _',
+      })
+      .optional(),
+    name: z.string().trim().min(1).max(80),
+    driver: EinkDeviceDriverTypeSchema,
+    deviceProfileId: EinkDeviceProfileRefSchema.optional(),
+    customWidth: z.number().int().min(EINK_CUSTOM_DIMENSION_MIN).max(EINK_CUSTOM_DIMENSION_MAX).optional(),
+    customHeight: z.number().int().min(EINK_CUSTOM_DIMENSION_MIN).max(EINK_CUSTOM_DIMENSION_MAX).optional(),
+    sshHost: z.string().trim().min(1).optional(),
+    fbinkBin: z.string().trim().min(1).optional(),
+    remoteDir: z.string().trim().min(1).optional(),
+    orientation: EinkOrientationSchema.optional(),
+    locationId: z.string().trim().min(1).optional(),
+    hours: z.number().int().min(1).max(168).optional(),
+    frontlight: z.number().int().min(0).max(100).optional(),
+    warmth: z.number().int().min(0).max(10).optional(),
+    operationMode: EinkOperationModeSchema.optional(),
+    autoPushEnabled: z.boolean().optional(),
+    autoPushIntervalMinutes: z.number().int().min(1).max(1440).optional(),
+    preventSleepOnPush: z.boolean().optional(),
+    pullServerUrls: z.array(KindleServerUrlSchema).max(5).optional(),
+    pullIntervalSeconds: z.number().int().min(15).max(86400).optional(),
+    pullNightSleepEnabled: z.boolean().optional(),
+    pullNightStartHour: z.number().int().min(0).max(23).optional(),
+    pullNightEndHour: z.number().int().min(0).max(23).optional(),
+    pullShowFooterStatus: z.boolean().optional(),
+    pullMaxFailures: z.number().int().min(1).max(20).optional(),
+    pullStopOnUsbReplug: z.boolean().optional(),
+  })
+  .refine(
+    (data) =>
+      data.deviceProfileId !== 'custom' ||
+      (data.customWidth !== undefined && data.customHeight !== undefined),
+    {
+      message: 'customWidth and customHeight are required when deviceProfileId is "custom"',
+    },
+  );
+export type CreateEinkDeviceRequest = z.infer<typeof CreateEinkDeviceRequestSchema>;
+
+/** PATCH /api/eink/devices/:id 更新電子紙裝置請求 */
+export const UpdateEinkDeviceRequestSchema = z
+  .object({
+    name: z.string().trim().min(1).max(80).optional(),
+    deviceProfileId: EinkDeviceProfileRefSchema.optional(),
+    customWidth: z
+      .number()
+      .int()
+      .min(EINK_CUSTOM_DIMENSION_MIN)
+      .max(EINK_CUSTOM_DIMENSION_MAX)
+      .nullable()
+      .optional(),
+    customHeight: z
+      .number()
+      .int()
+      .min(EINK_CUSTOM_DIMENSION_MIN)
+      .max(EINK_CUSTOM_DIMENSION_MAX)
+      .nullable()
+      .optional(),
+    sshHost: z.string().trim().min(1).nullable().optional(),
+    fbinkBin: z.string().trim().min(1).nullable().optional(),
+    remoteDir: z.string().trim().min(1).nullable().optional(),
+    orientation: EinkOrientationSchema.optional(),
+    locationId: z.string().trim().min(1).nullable().optional(),
+    hours: z.number().int().min(1).max(168).optional(),
+    frontlight: z.number().int().min(0).max(100).optional(),
+    warmth: z.number().int().min(0).max(10).nullable().optional(),
+    operationMode: EinkOperationModeSchema.optional(),
+    autoPushEnabled: z.boolean().optional(),
+    autoPushIntervalMinutes: z.number().int().min(1).max(1440).optional(),
+    preventSleepOnPush: z.boolean().optional(),
+    pullServerUrls: z.array(KindleServerUrlSchema).max(5).optional(),
+    pullIntervalSeconds: z.number().int().min(15).max(86400).optional(),
+    pullNightSleepEnabled: z.boolean().optional(),
+    pullNightStartHour: z.number().int().min(0).max(23).optional(),
+    pullNightEndHour: z.number().int().min(0).max(23).optional(),
+    pullShowFooterStatus: z.boolean().optional(),
+    pullMaxFailures: z.number().int().min(1).max(20).optional(),
+    pullStopOnUsbReplug: z.boolean().optional(),
+  })
+  .refine(
+    (data) => Object.values(data).some((value) => value !== undefined),
+    {
+      message: 'At least one field must be provided for update',
+    },
+  );
+export type UpdateEinkDeviceRequest = z.infer<typeof UpdateEinkDeviceRequestSchema>;
+
+/** 跨品牌電子紙裝置即時狀態（Kindle / Kobo 共用結構） */
+export const EinkDeviceStatusSchema = z.object({
+  deviceId: z.string().min(1),
+  driver: EinkDeviceDriverTypeSchema,
+  host: z.string().min(1),
+  connected: z.boolean(),
+  checkedAt: z.string().min(1),
+  firmwareVersion: z.string().optional(),
+  model: z.string().optional(),
+  powerdState: z.string().optional(),
+  batteryLevel: z.number().min(0).max(100).optional(),
+  isCharging: z.boolean().optional(),
+  usbOnline: z.boolean().optional(),
+  preventScreenSaver: z.boolean().optional(),
+  disableScreenOff: z.boolean().optional(),
+  frontlight: z.number().int().min(0).max(100).optional(),
+  frontlightMax: z.number().int().nonnegative().optional(),
+  warmth: z.number().int().min(0).max(10).optional(),
+  warmthMax: z.number().int().nonnegative().optional(),
+  nativeUiRunning: z.boolean().optional(),
+  nativeUiLabel: z.string().optional(),
+  nativeUiRaw: z.string().optional(),
+  fbinkAvailable: z.boolean().optional(),
+  ntxIoAvailable: z.boolean().optional(),
+  wifiModule: z.string().optional(),
+  mode: KindleDeviceModeSchema,
+});
+export type EinkDeviceStatus = z.infer<typeof EinkDeviceStatusSchema>;
+
+/** 多裝置立即推圖請求／回應 */
+export const EinkDevicePushRequestSchema = KindlePushRequestSchema;
+export type EinkDevicePushRequest = z.infer<typeof EinkDevicePushRequestSchema>;
+
+export const EinkDevicePushResponseSchema = KindlePushResponseSchema.extend({
+  deviceId: z.string().min(1),
+  driver: EinkDeviceDriverTypeSchema,
+});
+export type EinkDevicePushResponse = z.infer<typeof EinkDevicePushResponseSchema>;
+
+/** 多裝置進入 Kiosk 請求／回應 */
+export const EinkDeviceKioskRequestSchema = z.object({
+  host: z.string().trim().min(1).optional(),
+  light: z.number().int().min(0).max(100).optional(),
+  warmth: z.number().int().min(0).max(10).optional(),
+  pushAfter: z.boolean().optional(),
+  orientation: EinkOrientationSchema.optional(),
+  locationId: z.string().trim().min(1).optional(),
+  hours: z.number().int().min(1).max(168).optional(),
+  refresh: z.boolean().optional(),
+});
+export type EinkDeviceKioskRequest = z.infer<typeof EinkDeviceKioskRequestSchema>;
+
+export const EinkDeviceKioskResponseSchema = z.object({
+  ok: z.literal(true),
+  deviceId: z.string().min(1),
+  driver: EinkDeviceDriverTypeSchema,
+  host: z.string().min(1),
+  frontlight: z.number().int().min(0).max(100),
+  warmth: z.number().int().min(0).max(10).optional(),
+  mode: z.literal('kiosk'),
+  pushResult: EinkDevicePushResponseSchema.optional(),
+  updatedAt: z.string().min(1),
+});
+export type EinkDeviceKioskResponse = z.infer<typeof EinkDeviceKioskResponseSchema>;
+
+/** 多裝置恢復原生閱讀介面請求／回應 */
+export const EinkDeviceRestoreRequestSchema = KindleRestoreRequestSchema;
+export type EinkDeviceRestoreRequest = z.infer<typeof EinkDeviceRestoreRequestSchema>;
+
+export const EinkDeviceRestoreResponseSchema = KindleRestoreResponseSchema.extend({
+  deviceId: z.string().min(1),
+  driver: EinkDeviceDriverTypeSchema,
+  hotRestored: z.boolean().optional(),
+  message: z.string().min(1).optional(),
+});
+export type EinkDeviceRestoreResponse = z.infer<typeof EinkDeviceRestoreResponseSchema>;
+
+/** 多裝置前光與色溫調整請求／回應 */
+export const EinkDeviceLightRequestSchema = z
+  .object({
+    host: z.string().trim().min(1).optional(),
+    light: z.number().int().min(0).max(100).optional(),
+    warmth: z.number().int().min(0).max(10).optional(),
+  })
+  .refine((data) => data.light !== undefined || data.warmth !== undefined, {
+    message: 'Either light or warmth must be provided',
+  });
+export type EinkDeviceLightRequest = z.infer<typeof EinkDeviceLightRequestSchema>;
+
+export const EinkDeviceLightResponseSchema = z.object({
+  ok: z.literal(true),
+  deviceId: z.string().min(1),
+  driver: EinkDeviceDriverTypeSchema,
+  host: z.string().min(1),
+  frontlight: z.number().int().min(0).max(100),
+  warmth: z.number().int().min(0).max(10).optional(),
+  updatedAt: z.string().min(1),
+});
+export type EinkDeviceLightResponse = z.infer<typeof EinkDeviceLightResponseSchema>;
+
+/** 多裝置無線 Pull 啟動／停止／上報請求與回應 */
+export const EinkDevicePullStartRequestSchema = z.object({
+  host: z.string().trim().min(1).optional(),
+  serverUrls: z.array(KindleServerUrlSchema).min(1).max(5).optional(),
+  intervalSeconds: z.number().int().min(15).max(86400).optional(),
+  light: z.number().int().min(0).max(100).optional(),
+  warmth: z.number().int().min(0).max(10).optional(),
+  maxCycles: z.number().int().min(0).max(1000).optional(),
+  testMode: z.boolean().optional(),
+  nightSleepEnabled: z.boolean().optional(),
+  nightStartHour: z.number().int().min(0).max(23).optional(),
+  nightEndHour: z.number().int().min(0).max(23).optional(),
+  showFooterStatus: z.boolean().optional(),
+  maxFailures: z.number().int().min(1).max(20).optional(),
+  stopOnUsbReplug: z.boolean().optional(),
+});
+export type EinkDevicePullStartRequest = z.infer<typeof EinkDevicePullStartRequestSchema>;
+
+export const EinkDevicePullStartResponseSchema = z.object({
+  ok: z.literal(true),
+  deviceId: z.string().min(1),
+  driver: EinkDeviceDriverTypeSchema,
+  host: z.string().min(1),
+  pullState: z.literal('active'),
+  serverUrls: z.array(KindleServerUrlSchema).min(1),
+  intervalSeconds: z.number().int().min(15).max(86400),
+  frontlight: z.number().int().min(0).max(100),
+  warmth: z.number().int().min(0).max(10).optional(),
+  maxCycles: z.number().int().min(0).max(1000),
+  remoteDir: z.string().min(1),
+  startedAt: z.string().min(1),
+});
+export type EinkDevicePullStartResponse = z.infer<typeof EinkDevicePullStartResponseSchema>;
+
+export const EinkDevicePullStopRequestSchema = KindlePullStopRequestSchema;
+export type EinkDevicePullStopRequest = z.infer<typeof EinkDevicePullStopRequestSchema>;
+
+export const EinkDevicePullStopResponseSchema = KindlePullStopResponseSchema.extend({
+  deviceId: z.string().min(1),
+  driver: EinkDeviceDriverTypeSchema,
+});
+export type EinkDevicePullStopResponse = z.infer<typeof EinkDevicePullStopResponseSchema>;
+
+export const EinkDevicePullReportRequestSchema = KindlePullReportRequestSchema;
+export type EinkDevicePullReportRequest = z.infer<typeof EinkDevicePullReportRequestSchema>;
+
+export const EinkDevicePullReportResponseSchema = KindlePullReportResponseSchema.extend({
+  deviceId: z.string().min(1),
+});
+export type EinkDevicePullReportResponse = z.infer<typeof EinkDevicePullReportResponseSchema>;

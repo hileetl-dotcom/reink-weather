@@ -3,12 +3,19 @@ import {
   ApiErrorResponseSchema,
   CWA_COUNTY_DATASET_IDS,
   CreateDefaultLocationRequestSchema,
+  CreateEinkDeviceRequestSchema,
   CreateScheduleEventRequestSchema,
   DEFAULT_EINK_DEVICE_PROFILE_ID,
+  DEFAULT_EINK_KINDLE_DEVICE_ID,
   DefaultLocationSchema,
+  EINK_DEVICE_DRIVERS,
   EINK_DEVICE_PROFILES,
+  EinkDeviceCapabilitiesSchema,
+  EinkDeviceLightRequestSchema,
   EinkDeviceProfileSchema,
   EinkDeviceProfilesListResponseSchema,
+  EinkDeviceStatusSchema,
+  UpdateEinkDeviceRequestSchema,
   KindleDeviceStatusSchema,
   KindleFrontlightRequestSchema,
   KindleKioskRequestSchema,
@@ -40,7 +47,10 @@ import {
   findTaiwanTownshipByName,
   findTaiwanTownshipsByCounty,
   getDefaultEinkDeviceProfile,
+  getDefaultProfileForDriver,
+  getEinkDriverCapabilities,
   normalizeTaiwanCountyName,
+  resolveEinkDeviceDimensions,
 } from '../src/index.js';
 
 describe('@weather/shared - TAIWAN_COUNTIES', () => {
@@ -464,5 +474,108 @@ describe('@weather/shared - Zod schemas', () => {
       items: [...EINK_DEVICE_PROFILES],
     });
     expect(listResponse.items.length).toBeGreaterThanOrEqual(5);
+  });
+
+  it('validates multi-brand e-ink device schemas, capabilities, and dimension resolvers (ADR-011)', () => {
+    expect(DEFAULT_EINK_KINDLE_DEVICE_ID).toBe('kindle-default');
+    expect(EINK_DEVICE_DRIVERS).toEqual(['kindle', 'kobo', 'generic-pull']);
+
+    const kindleCaps = EinkDeviceCapabilitiesSchema.parse(getEinkDriverCapabilities('kindle'));
+    expect(kindleCaps).toMatchObject({
+      canSshControl: true,
+      canPush: true,
+      canPullDeploy: true,
+      canHotRestore: false,
+      frontlightMax: 24,
+      canWarmth: false,
+    });
+
+    const koboCaps = EinkDeviceCapabilitiesSchema.parse(getEinkDriverCapabilities('kobo'));
+    expect(koboCaps).toMatchObject({
+      canSshControl: true,
+      canPush: true,
+      canPullDeploy: true,
+      canHotRestore: true,
+      frontlightMax: 100,
+      canWarmth: true,
+      warmthMin: 0,
+      warmthMax: 10,
+    });
+
+    const genericCaps = EinkDeviceCapabilitiesSchema.parse(
+      getEinkDriverCapabilities('generic-pull'),
+    );
+    expect(genericCaps).toMatchObject({
+      canSshControl: false,
+      canPush: false,
+      canPullDeploy: false,
+      canKiosk: false,
+      canFrontlight: false,
+    });
+
+    expect(getDefaultProfileForDriver('kindle')).toBe('kindle-pw5');
+    expect(getDefaultProfileForDriver('kobo')).toBe('kobo-clara-2e');
+    expect(getDefaultProfileForDriver('generic-pull')).toBe('eink-6in-300');
+
+    expect(resolveEinkDeviceDimensions({ deviceProfileId: 'kobo-clara-2e' })).toMatchObject({
+      portraitWidth: 1072,
+      portraitHeight: 1448,
+      label: 'Kobo Clara 2E',
+    });
+    expect(
+      resolveEinkDeviceDimensions({
+        deviceProfileId: 'custom',
+        customWidth: 800,
+        customHeight: 1200,
+      }),
+    ).toEqual({
+      portraitWidth: 800,
+      portraitHeight: 1200,
+      label: '自訂 (800×1200)',
+    });
+
+    expect(
+      CreateEinkDeviceRequestSchema.safeParse({
+        name: 'Custom Bad',
+        driver: 'generic-pull',
+        deviceProfileId: 'custom',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      CreateEinkDeviceRequestSchema.parse({
+        name: 'Kobo Clara 2E',
+        driver: 'kobo',
+        sshHost: 'kobo',
+        frontlight: 35,
+        warmth: 7,
+      }).warmth,
+    ).toBe(7);
+
+    expect(UpdateEinkDeviceRequestSchema.safeParse({}).success).toBe(false);
+    expect(EinkDeviceLightRequestSchema.safeParse({}).success).toBe(false);
+    expect(EinkDeviceLightRequestSchema.safeParse({ light: 50, warmth: 8 }).success).toBe(true);
+
+    const koboStatus = EinkDeviceStatusSchema.parse({
+      deviceId: 'kobo-clara',
+      driver: 'kobo',
+      host: 'kobo',
+      connected: true,
+      checkedAt: '2026-12-14T19:00:00+08:00',
+      firmwareVersion: 'Kobo 4.38.23852',
+      batteryLevel: 88,
+      isCharging: false,
+      frontlight: 20,
+      frontlightMax: 100,
+      warmth: 9,
+      warmthMax: 10,
+      nativeUiRunning: true,
+      nativeUiLabel: 'nickel / sickel',
+      fbinkAvailable: true,
+      ntxIoAvailable: true,
+      wifiModule: 'moal',
+      mode: 'normal',
+    });
+    expect(koboStatus.warmth).toBe(9);
   });
 });

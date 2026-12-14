@@ -3,6 +3,7 @@ import type { ApiErrorResponse } from '@weather/shared';
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { DatabaseError } from './db/index.js';
+import { EinkControlError } from './services/eink/index.js';
 import { KindleControlError } from './services/kindle-controller.js';
 
 export class ApiError extends Error {
@@ -91,6 +92,36 @@ export function mapErrorToHttpResponse(error: unknown): MappedHttpError {
     return {
       statusCode: 400,
       body: { error: { code: error.code, message: error.message } },
+    };
+  }
+
+  if (error instanceof EinkControlError) {
+    const statusCode: ContentfulStatusCode =
+      error.code === 'EINK_HOST_NOT_ALLOWED' ||
+      error.code === 'EINK_INVALID_CONFIG' ||
+      error.code === 'EINK_OPERATION_NOT_SUPPORTED' ||
+      error.code === 'KINDLE_HOST_NOT_ALLOWED' ||
+      error.code === 'KINDLE_INVALID_CONFIG'
+        ? 400
+        : error.code === 'EINK_SSH_ERROR' || error.code === 'KINDLE_SSH_ERROR'
+          ? 502
+          : 503;
+    const details: Record<string, string> = {};
+    if (error.host !== undefined) {
+      details.host = error.host;
+    }
+    if (error.deviceId !== undefined) {
+      details.deviceId = error.deviceId;
+    }
+    return {
+      statusCode,
+      body: {
+        error: {
+          code: error.code,
+          message: error.message,
+          ...(Object.keys(details).length > 0 ? { details } : {}),
+        },
+      },
     };
   }
 

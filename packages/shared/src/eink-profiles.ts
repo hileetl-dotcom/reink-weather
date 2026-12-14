@@ -1,6 +1,14 @@
-import type { EinkDeviceProfile, EinkDeviceProfileId } from './schemas.js';
+import type {
+  EinkDeviceCapabilities,
+  EinkDeviceDriverType,
+  EinkDeviceEffectiveDimensions,
+  EinkDeviceProfile,
+  EinkDeviceProfileId,
+  EinkDeviceProfileRef,
+} from './schemas.js';
 
 export const DEFAULT_EINK_DEVICE_PROFILE_ID: EinkDeviceProfileId = 'kindle-pw5';
+export const DEFAULT_EINK_KINDLE_DEVICE_ID = 'kindle-default';
 
 /**
  * 內建電子紙裝置解析度規格清單。
@@ -72,4 +80,94 @@ export function findEinkDeviceProfileById(id: string): EinkDeviceProfile | undef
 /** 取得系統預設電子紙裝置規格（Kindle Paperwhite 5） */
 export function getDefaultEinkDeviceProfile(): EinkDeviceProfile {
   return EINK_DEVICE_PROFILES[0]!;
+}
+
+/** 依裝置驅動類型回傳預設解析度規格 ID */
+export function getDefaultProfileForDriver(driver: EinkDeviceDriverType): EinkDeviceProfileId {
+  switch (driver) {
+    case 'kindle':
+      return 'kindle-pw5';
+    case 'kobo':
+      return 'kobo-clara-2e';
+    case 'generic-pull':
+      return 'eink-6in-300';
+  }
+}
+
+/** 依裝置驅動類型回傳預設能力旗標（ADR-011） */
+export function getEinkDriverCapabilities(driver: EinkDeviceDriverType): EinkDeviceCapabilities {
+  switch (driver) {
+    case 'kindle':
+      return {
+        canSshControl: true,
+        canPush: true,
+        canPullDeploy: true,
+        canKiosk: true,
+        canHotRestore: false,
+        canFrontlight: true,
+        frontlightMin: 0,
+        frontlightMax: 24,
+        canWarmth: false,
+        canQueryStatus: true,
+        canStandaloneDeploy: false,
+      };
+    case 'kobo':
+      return {
+        canSshControl: true,
+        canPush: true,
+        canPullDeploy: true,
+        canKiosk: true,
+        canHotRestore: true,
+        canFrontlight: true,
+        frontlightMin: 0,
+        frontlightMax: 100,
+        canWarmth: true,
+        warmthMin: 0,
+        warmthMax: 10,
+        canQueryStatus: true,
+        canStandaloneDeploy: false,
+      };
+    case 'generic-pull':
+      return {
+        canSshControl: false,
+        canPush: false,
+        canPullDeploy: false,
+        canKiosk: false,
+        canHotRestore: false,
+        canFrontlight: false,
+        frontlightMin: 0,
+        frontlightMax: 0,
+        canWarmth: false,
+        canQueryStatus: false,
+        canStandaloneDeploy: false,
+      };
+  }
+}
+
+/** 計算裝置的有效渲染尺寸（原生直式寬×高）與顯示標籤 */
+export function resolveEinkDeviceDimensions(device: {
+  deviceProfileId: EinkDeviceProfileRef;
+  customWidth?: number;
+  customHeight?: number;
+}): EinkDeviceEffectiveDimensions {
+  if (
+    device.deviceProfileId === 'custom' &&
+    device.customWidth !== undefined &&
+    device.customHeight !== undefined
+  ) {
+    return {
+      portraitWidth: device.customWidth,
+      portraitHeight: device.customHeight,
+      label: `自訂 (${device.customWidth}×${device.customHeight})`,
+    };
+  }
+  const profile =
+    (device.deviceProfileId !== 'custom'
+      ? findEinkDeviceProfileById(device.deviceProfileId)
+      : undefined) ?? getDefaultEinkDeviceProfile();
+  return {
+    portraitWidth: profile.portraitWidth,
+    portraitHeight: profile.portraitHeight,
+    label: profile.label,
+  };
 }

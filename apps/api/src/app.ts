@@ -9,12 +9,21 @@ import {
 } from '@weather/core';
 import {
   CreateDefaultLocationRequestSchema,
+  CreateEinkDeviceRequestSchema,
   CreateScheduleEventRequestSchema,
   DEFAULT_EINK_DEVICE_PROFILE_ID,
+  DEFAULT_EINK_KINDLE_DEVICE_ID,
   EINK_CUSTOM_DIMENSION_MAX,
   EINK_CUSTOM_DIMENSION_MIN,
   EINK_DEVICE_PROFILES,
   EINK_DEVICE_PROFILE_IDS,
+  EinkDeviceKioskRequestSchema,
+  EinkDeviceLightRequestSchema,
+  EinkDevicePullReportRequestSchema,
+  EinkDevicePullStartRequestSchema,
+  EinkDevicePullStopRequestSchema,
+  EinkDevicePushRequestSchema,
+  EinkDeviceRestoreRequestSchema,
   EventSourceSchema,
   KindleFrontlightRequestSchema,
   KindleKioskRequestSchema,
@@ -28,6 +37,7 @@ import {
   TAIWAN_LOCATIONS,
   TAIWAN_TOWNSHIPS,
   UpdateDefaultLocationRequestSchema,
+  UpdateEinkDeviceRequestSchema,
   UpdateKindleSettingsRequestSchema,
   UpdateProviderConfigRequestSchema,
   UpdateScheduleEventRequestSchema,
@@ -36,6 +46,7 @@ import {
   findTaiwanCountyByName,
   findTaiwanLocationById,
   findTaiwanTownshipsByCounty,
+  type EinkDevice,
   type EinkDeviceProfileId,
   type EventSource,
   type HealthResponse,
@@ -57,6 +68,10 @@ import {
   renderKindleWeatherPng,
   type KindleRenderFooterStatus,
 } from './render/index.js';
+import {
+  EinkDeviceController,
+  type EinkDeviceControllerOptions,
+} from './services/eink/index.js';
 import { ForecastService } from './services/forecast-service.js';
 import {
   KindleController,
@@ -79,6 +94,11 @@ export interface CreateAppOptions {
   /** 可注入自訂 Kindle 控制器或設定選項（便於離線 Mock 測試與排程啟用） */
   kindleController?: KindleController;
   kindle?: Omit<KindleControllerOptions, 'db' | 'forecastService' | 'now'> & {
+    enableScheduler?: boolean;
+  };
+  /** 可注入自訂多品牌電子紙裝置控制器或設定選項（ADR-011） */
+  einkDeviceController?: EinkDeviceController;
+  eink?: Omit<EinkDeviceControllerOptions, 'db' | 'forecastService' | 'now'> & {
     enableScheduler?: boolean;
   };
   /**
@@ -351,17 +371,23 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     now,
   });
 
-  const kindleController =
-    options.kindleController ??
-    new KindleController({
+  const explicitKindleController = options.kindleController;
+  const einkDeviceController =
+    options.einkDeviceController ??
+    new EinkDeviceController({
       db,
       forecastService,
       now,
       ...(options.kindle ?? {}),
+      ...(options.eink ?? {}),
     });
 
-  if (options.kindle?.enableScheduler) {
-    kindleController.startScheduler();
+  if (options.eink?.enableScheduler || options.kindle?.enableScheduler) {
+    if (explicitKindleController) {
+      explicitKindleController.startScheduler();
+    } else {
+      einkDeviceController.startScheduler();
+    }
   }
 
   const app = new Hono();
@@ -599,67 +625,127 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     c: Context,
     routeOptions: { isLegacyKindleRoute: boolean },
   ): Promise<Response> => {
-    const savedSettings = kindleController.getSettings();
-    const renderTarget = parseEinkRenderTarget(
-      c.req.query('device'),
-      c.req.query('width'),
-      c.req.query('height'),
+    const rawDeviceId = c.req.query('deviceId')?.trim() || undefined;
+    let boundDevice: EinkDevice | undefined;
+    if (rawDeviceId !== undefined) {
+      const found = einkDeviceController.getDeviceRawOrNull(rawDeviceId);
+      if (!found) {
+        throw new ApiError(404, 'NOT_FOUND', `E-ink device "${rawDeviceId}" not found`);
+      }
+      boundDevice = found;
+    }
+
+    const legacyKindleSettings =
+      routeOptions.isLegacyKindleRoute && !boundDevice
+        ? explicitKindleController
+          ? explicitKindleController.getSettings()
+          : einkDeviceController.getLegacyKindleSettings()
+        : undefined;
+
+    const rawDeviceProfile = c.req.query('device');
+    const rawWidth = c.req.query('width');
+    const rawHeight = c.req.query('height');
+    const hasExplicitDimensions = Boolean(
+      rawDeviceProfile?.trim() || rawWidth?.trim() || rawHeight?.trim(),
     );
-    const isKindleChannel =
-      routeOptions.isLegacyKindleRoute && renderTarget.isDefaultKindleProfile;
+
+    const renderTarget: ParsedEinkRenderTarget =
+      boundDevice && !hasExplicitDimensions
+        ? boundDevice.deviceProfileId === 'custom' &&
+          boundDevice.customWidth !== undefined &&
+          boundDevice.customHeight !== undefined
+          ? {
+              width: boundDevice.customWidth,
+              height: boundDevice.customHeight,
+              deviceLabel: boundDevice.name,
+              isDefaultKindleProfile: false,
+            }
+          : {
+              deviceProfileId:
+                boundDevice.deviceProfileId !== 'custom'
+                  ? boundDevice.deviceProfileId
+                  : DEFAULT_EINK_DEVICE_PROFILE_ID,
+              isDefaultKindleProfile:
+                boundDevice.deviceProfileId === DEFAULT_EINK_DEVICE_PROFILE_ID,
+            }
+        : parseEinkRenderTarget(rawDeviceProfile, rawWidth, rawHeight);
+
+    const isLegacyKindleChannel =
+      !boundDevice && routeOptions.isLegacyKindleRoute && renderTarget.isDefaultKindleProfile;
 
     const startTime = c.req.query('startTime') || undefined;
     const explicitEndTime = c.req.query('endTime') || undefined;
     let endTime = explicitEndTime;
     const explicitHours = parsePositiveHours(c.req.query('hours'));
-    const defaultHours = routeOptions.isLegacyKindleRoute ? savedSettings.hours : 36;
+    const defaultHours = boundDevice
+      ? boundDevice.hours
+      : legacyKindleSettings
+        ? legacyKindleSettings.hours
+        : 36;
     const hours = explicitHours ?? (endTime === undefined ? defaultHours : undefined);
-    const locationId = c.req.query('locationId') || undefined;
+    const locationId = c.req.query('locationId') || boundDevice?.locationId || undefined;
     const refresh = parseRefreshFlag(c.req.query('refresh'));
     const explicitSummaryMode = parseOptionalSummaryMode(c.req.query('summaryMode'));
     const summaryMode: SummaryMode =
       explicitSummaryMode ??
       (startTime === undefined && explicitEndTime === undefined ? 'smart_day' : 'full_range');
-    const defaultOrientation: KindleOrientation = routeOptions.isLegacyKindleRoute
-      ? savedSettings.orientation
-      : 'landscape-right';
+    const defaultOrientation: KindleOrientation = boundDevice
+      ? boundDevice.orientation
+      : legacyKindleSettings
+        ? legacyKindleSettings.orientation
+        : 'landscape-right';
     const orientation = parseKindleOrientation(c.req.query('orientation'), defaultOrientation);
     const preview = parseRefreshFlag(c.req.query('preview'));
 
     const mode = parseOptionalKindleMode(
-      c.req.query('mode') ?? c.req.header('x-kindle-mode'),
+      c.req.query('mode') ?? c.req.header('x-eink-mode') ?? c.req.header('x-kindle-mode'),
     );
     const batteryLevel = parseOptionalIntRange(
-      c.req.query('battery') ?? c.req.header('x-kindle-battery'),
+      c.req.query('battery') ?? c.req.header('x-eink-battery') ?? c.req.header('x-kindle-battery'),
       0,
       100,
     );
     const isCharging = parseOptionalBoolParam(
-      c.req.query('charging') ?? c.req.header('x-kindle-charging'),
+      c.req.query('charging') ??
+        c.req.header('x-eink-charging') ??
+        c.req.header('x-kindle-charging'),
     );
     const usbOnline = parseOptionalBoolParam(
-      c.req.query('usb') ?? c.req.header('x-kindle-usb'),
+      c.req.query('usb') ?? c.req.header('x-eink-usb') ?? c.req.header('x-kindle-usb'),
     );
     const cycleCount = parseOptionalIntRange(
-      c.req.query('cycle') ?? c.req.header('x-kindle-cycle'),
+      c.req.query('cycle') ?? c.req.header('x-eink-cycle') ?? c.req.header('x-kindle-cycle'),
       0,
       1_000_000,
     );
     const wifiReconnectSeconds = parseOptionalIntRange(
-      c.req.query('wifiSec') ?? c.req.header('x-kindle-wifi-seconds'),
+      c.req.query('wifiSec') ??
+        c.req.header('x-eink-wifi-seconds') ??
+        c.req.header('x-kindle-wifi-seconds'),
       0,
       600,
     );
 
+    const pullTelemetry = {
+      batteryLevel,
+      isCharging,
+      usbOnline,
+      cycleCount,
+      wifiReconnectSeconds,
+    };
+
     const pullDirective =
-      isKindleChannel && mode === 'pull'
-        ? kindleController.handlePullRenderRequest({
-            batteryLevel,
-            isCharging,
-            usbOnline,
-            cycleCount,
-            wifiReconnectSeconds,
-          })
+      mode === 'pull'
+        ? boundDevice
+          ? einkDeviceController.handleDevicePullRenderRequest(boundDevice.id, pullTelemetry)
+          : isLegacyKindleChannel
+            ? explicitKindleController
+              ? explicitKindleController.handlePullRenderRequest(pullTelemetry)
+              : einkDeviceController.handleDevicePullRenderRequest(
+                  DEFAULT_EINK_KINDLE_DEVICE_ID,
+                  pullTelemetry,
+                )
+            : undefined
         : undefined;
 
     if (!endTime && hours !== undefined) {
@@ -678,9 +764,24 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       signal: c.req.raw.signal,
     });
 
+    const showFooterStatus = boundDevice
+      ? boundDevice.pullShowFooterStatus
+      : legacyKindleSettings
+        ? legacyKindleSettings.pullShowFooterStatus
+        : true;
+    const savedPullState = boundDevice
+      ? boundDevice.pullState
+      : legacyKindleSettings?.pullState;
+    const savedHeartbeat = boundDevice
+      ? boundDevice.pullHeartbeat
+      : legacyKindleSettings?.pullHeartbeat;
+    const savedPullInterval = boundDevice
+      ? boundDevice.pullIntervalSeconds
+      : legacyKindleSettings?.pullIntervalSeconds;
+
     let deviceFooter: KindleRenderFooterStatus | undefined;
-    if (isKindleChannel) {
-      if (savedSettings.pullShowFooterStatus) {
+    if (boundDevice || isLegacyKindleChannel) {
+      if (showFooterStatus) {
         if (pullDirective) {
           deviceFooter = {
             mode: 'pull',
@@ -697,14 +798,14 @@ export function createApp(options: CreateAppOptions = {}): Hono {
             batteryLevel,
             isCharging,
           };
-        } else if (preview && savedSettings.pullState !== 'idle') {
+        } else if (preview && savedPullState && savedPullState !== 'idle') {
           deviceFooter = {
             mode: 'preview',
-            pullState: savedSettings.pullState,
-            batteryLevel: savedSettings.pullHeartbeat.batteryLevel,
-            isCharging: savedSettings.pullHeartbeat.isCharging,
-            nextWakeAt: savedSettings.pullHeartbeat.expectedNextWakeAt,
-            nextRefreshSeconds: savedSettings.pullIntervalSeconds,
+            pullState: savedPullState,
+            batteryLevel: savedHeartbeat?.batteryLevel,
+            isCharging: savedHeartbeat?.isCharging,
+            nextWakeAt: savedHeartbeat?.expectedNextWakeAt,
+            nextRefreshSeconds: savedPullInterval,
           };
         }
       }
@@ -717,7 +818,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     }
 
     const rendered = renderKindleWeatherPng(forecast, {
-      ...(options.kindle?.renderPngOptions ?? {}),
+      ...(options.eink?.renderPngOptions ?? options.kindle?.renderPngOptions ?? {}),
       orientation,
       preview,
       ...(renderTarget.deviceProfileId !== undefined
@@ -743,7 +844,13 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       'X-Forecast-Generated-At': forecast.generatedAt,
     };
 
+    if (boundDevice) {
+      headers['X-Eink-Device-Id'] = boundDevice.id;
+    }
+
     if (pullDirective) {
+      headers['X-Eink-Pull-Action'] = pullDirective.action;
+      headers['X-Eink-Next-Wake-At'] = pullDirective.expectedNextWakeAt;
       headers['X-Kindle-Pull-Action'] = pullDirective.action;
       headers['X-Next-Refresh-Seconds'] = String(pullDirective.nextRefreshSeconds);
       headers['X-Kindle-Next-Wake-At'] = pullDirective.expectedNextWakeAt;
@@ -755,7 +862,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     });
   };
 
-  // 通用多解析度電子紙 PNG 渲染端點（支援 ?device=kobo-clara-2e 或 ?width=&height=）
+  // 通用多解析度電子紙 PNG 渲染端點（支援 ?deviceId=...、?device=kobo-clara-2e 或 ?width=&height=）
   app.get('/api/render/eink.png', (c) =>
     handleEinkPngRender(c, { isLegacyKindleRoute: false }),
   );
@@ -765,61 +872,199 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     handleEinkPngRender(c, { isLegacyKindleRoute: true }),
   );
 
-  // Kindle 遠端控制與設定端點
+  // 多品牌電子紙裝置管理與控制端點（ADR-011）
+  app.get('/api/eink/devices', (c) => {
+    return c.json(einkDeviceController.listDevices());
+  });
+
+  app.post('/api/eink/devices', async (c) => {
+    const body = await parseJsonBody(c, CreateEinkDeviceRequestSchema);
+    const created = einkDeviceController.createDevice(body);
+    return c.json(created, 201);
+  });
+
+  app.get('/api/eink/devices/:id', (c) => {
+    const id = c.req.param('id');
+    return c.json(einkDeviceController.getDevice(id));
+  });
+
+  app.patch('/api/eink/devices/:id', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseJsonBody(c, UpdateEinkDeviceRequestSchema);
+    return c.json(einkDeviceController.updateDevice(id, body));
+  });
+
+  app.delete('/api/eink/devices/:id', (c) => {
+    const id = c.req.param('id');
+    const deleted = einkDeviceController.deleteDevice(id);
+    if (!deleted) {
+      throw new ApiError(404, 'NOT_FOUND', `E-ink device "${id}" not found`);
+    }
+    return c.body(null, 204);
+  });
+
+  app.get('/api/eink/devices/:id/status', async (c) => {
+    const id = c.req.param('id');
+    const host = c.req.query('host') || undefined;
+    const status = await einkDeviceController.getDeviceStatus(id, host);
+    return c.json(status);
+  });
+
+  app.post('/api/eink/devices/:id/status', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseOptionalJsonBody(c, EinkDeviceRestoreRequestSchema);
+    const host = body.host ?? (c.req.query('host') || undefined);
+    const status = await einkDeviceController.getDeviceStatus(id, host);
+    return c.json(status);
+  });
+
+  app.post('/api/eink/devices/:id/push', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseOptionalJsonBody(c, EinkDevicePushRequestSchema);
+    const result = await einkDeviceController.pushDevice(id, body, c.req.raw.signal);
+    return c.json(result);
+  });
+
+  app.post('/api/eink/devices/:id/kiosk', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseOptionalJsonBody(c, EinkDeviceKioskRequestSchema);
+    const result = await einkDeviceController.enterDeviceKiosk(id, body, c.req.raw.signal);
+    return c.json(result);
+  });
+
+  app.post('/api/eink/devices/:id/restore', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseOptionalJsonBody(c, EinkDeviceRestoreRequestSchema);
+    const result = await einkDeviceController.restoreDevice(id, body);
+    return c.json(result);
+  });
+
+  app.patch('/api/eink/devices/:id/light', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseJsonBody(c, EinkDeviceLightRequestSchema);
+    const result = await einkDeviceController.setDeviceLight(id, body);
+    return c.json(result);
+  });
+
+  app.post('/api/eink/devices/:id/pull/start', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseOptionalJsonBody(c, EinkDevicePullStartRequestSchema);
+    const result = await einkDeviceController.startDevicePullMode(id, body);
+    return c.json(result);
+  });
+
+  app.post('/api/eink/devices/:id/pull/stop', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseOptionalJsonBody(c, EinkDevicePullStopRequestSchema);
+    const result = await einkDeviceController.stopDevicePullMode(id, body);
+    return c.json(result);
+  });
+
+  app.post('/api/eink/devices/:id/pull/report', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseJsonBody(c, EinkDevicePullReportRequestSchema);
+    const result = einkDeviceController.recordDevicePullReport(id, body);
+    return c.json(result);
+  });
+
+  // 兼容舊版 BusyBox wget（無 --post-data）之輕量 GET 上報備援
+  app.get('/api/eink/devices/:id/pull/report', (c) => {
+    const id = c.req.param('id');
+    const parsed = EinkDevicePullReportRequestSchema.safeParse({
+      event: c.req.query('event') || 'heartbeat',
+      batteryLevel: parseOptionalIntRange(c.req.query('battery'), 0, 100),
+      isCharging: parseOptionalBoolParam(c.req.query('charging')),
+      usbOnline: parseOptionalBoolParam(c.req.query('usb')),
+      cycleCount: parseOptionalIntRange(c.req.query('cycle'), 0, 1_000_000),
+      wifiReconnectSeconds: parseOptionalIntRange(c.req.query('wifiSec'), 0, 600),
+      reason: c.req.query('reason') || undefined,
+      error: c.req.query('error') || undefined,
+    });
+    if (!parsed.success) {
+      throw new ApiError(400, 'VALIDATION_ERROR', parsed.error.message);
+    }
+    return c.json(einkDeviceController.recordDevicePullReport(id, parsed.data));
+  });
+
+  // Kindle 遠端控制與設定端點（100% 向後相容，代理至預設 Kindle 裝置）
   app.get('/api/kindle/settings', (c) => {
-    return c.json(kindleController.getSettings());
+    return c.json(
+      explicitKindleController
+        ? explicitKindleController.getSettings()
+        : einkDeviceController.getLegacyKindleSettings(),
+    );
   });
 
   app.patch('/api/kindle/settings', async (c) => {
     const body = await parseJsonBody(c, UpdateKindleSettingsRequestSchema);
-    return c.json(kindleController.updateSettings(body));
+    return c.json(
+      explicitKindleController
+        ? explicitKindleController.updateSettings(body)
+        : einkDeviceController.updateLegacyKindleSettings(body),
+    );
   });
 
   app.get('/api/kindle/status', async (c) => {
     const host = c.req.query('host') || undefined;
-    const status = await kindleController.getStatus(host);
+    const status = explicitKindleController
+      ? await explicitKindleController.getStatus(host)
+      : await einkDeviceController.getLegacyKindleStatus(host);
     return c.json(status);
   });
 
   app.post('/api/kindle/push', async (c) => {
     const body = await parseOptionalJsonBody(c, KindlePushRequestSchema);
-    const result = await kindleController.push(body, c.req.raw.signal);
+    const result = explicitKindleController
+      ? await explicitKindleController.push(body, c.req.raw.signal)
+      : await einkDeviceController.pushLegacyKindle(body, c.req.raw.signal);
     return c.json(result);
   });
 
   app.post('/api/kindle/kiosk', async (c) => {
     const body = await parseOptionalJsonBody(c, KindleKioskRequestSchema);
-    const result = await kindleController.enterKiosk(body, c.req.raw.signal);
+    const result = explicitKindleController
+      ? await explicitKindleController.enterKiosk(body, c.req.raw.signal)
+      : await einkDeviceController.enterLegacyKindleKiosk(body, c.req.raw.signal);
     return c.json(result);
   });
 
   app.post('/api/kindle/restore', async (c) => {
     const body = await parseOptionalJsonBody(c, KindleRestoreRequestSchema);
-    const result = await kindleController.restore(body);
+    const result = explicitKindleController
+      ? await explicitKindleController.restore(body)
+      : await einkDeviceController.restoreLegacyKindle(body);
     return c.json(result);
   });
 
   app.patch('/api/kindle/light', async (c) => {
     const body = await parseJsonBody(c, KindleFrontlightRequestSchema);
-    const result = await kindleController.setFrontlight(body);
+    const result = explicitKindleController
+      ? await explicitKindleController.setFrontlight(body)
+      : await einkDeviceController.setLegacyKindleFrontlight(body);
     return c.json(result);
   });
 
   app.post('/api/kindle/pull/start', async (c) => {
     const body = await parseOptionalJsonBody(c, KindlePullStartRequestSchema);
-    const result = await kindleController.startPullMode(body);
+    const result = explicitKindleController
+      ? await explicitKindleController.startPullMode(body)
+      : await einkDeviceController.startLegacyKindlePullMode(body);
     return c.json(result);
   });
 
   app.post('/api/kindle/pull/stop', async (c) => {
     const body = await parseOptionalJsonBody(c, KindlePullStopRequestSchema);
-    const result = await kindleController.stopPullMode(body);
+    const result = explicitKindleController
+      ? await explicitKindleController.stopPullMode(body)
+      : await einkDeviceController.stopLegacyKindlePullMode(body);
     return c.json(result);
   });
 
   app.post('/api/kindle/pull/report', async (c) => {
     const body = await parseJsonBody(c, KindlePullReportRequestSchema);
-    const result = kindleController.recordPullReport(body);
+    const result = explicitKindleController
+      ? explicitKindleController.recordPullReport(body)
+      : einkDeviceController.recordLegacyKindlePullReport(body);
     return c.json(result);
   });
 
