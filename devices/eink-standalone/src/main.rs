@@ -5,13 +5,21 @@ use std::time::Instant;
 
 use chrono::Utc;
 use reink_standalone::config::StandaloneConfig;
+use reink_standalone::daemon::{
+    BootGuardOutcome, BootGuardRunOptions, DaemonOptions, fetch_and_synthesize_forecast,
+    run_boot_guard, run_daemon,
+};
+use reink_standalone::evdev::{TouchCalibration, probe_fbink_env};
 use reink_standalone::fbink::{
     apply_frontlight_if_configured, read_device_battery, read_peak_rss_kb,
     refresh_screen_with_fbink,
 };
-use reink_standalone::http::{DEFAULT_HTTP_TIMEOUT_SECS, HttpClient};
-use reink_standalone::model::{SummaryMode, SynthesizedForecastResponse};
-use reink_standalone::providers::fetch_all_providers;
+use reink_standalone::http::DEFAULT_HTTP_TIMEOUT_SECS;
+use reink_standalone::kobo::{
+    AgentLogger, DEFAULT_LOG_FILE, DEFAULT_STOP_FILE, disable_udev_autostart,
+    install_signal_handlers, install_udev_autostart, perform_safe_restore, stop_kobo_ui,
+};
+use reink_standalone::model::SynthesizedForecastResponse;
 use reink_standalone::render::boot_guard_svg::{
     BootGuardRenderOptions, compute_boot_guard_hitboxes, render_boot_guard_svg,
 };
@@ -20,10 +28,9 @@ use reink_standalone::render::{
     DisplaySpec, FooterStatus, Orientation, load_fonts, render_boot_guard_png, render_weather_png,
 };
 use reink_standalone::schedule::compute_next_sleep_plan;
-use reink_standalone::synthesis::summary_focus::{SummaryFocusOptions, compute_smart_day_end_ms};
-use reink_standalone::synthesis::{SynthesisEngineOptions, SynthesizeInput, synthesize_forecast};
 
 const DEFAULT_CONFIG_PATH: &str = "/mnt/onboard/.adds/reink-weather/config.json";
+const DEFAULT_BINARY_PATH: &str = "/usr/local/reink-weather/bin/reink-standalone";
 const DEFAULT_TMP_PNG_PATH: &str = "/tmp/reink-standalone-weather.png";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +39,12 @@ enum RunMode {
     CheckConfig,
     DryRun,
     Once,
+    Daemon,
+    BootGuardOnly,
+    ProbeTouch(u64),
+    Restore,
+    InstallAutostart,
+    UninstallAutostart,
     RenderWeather(PathBuf),
     RenderBootGuard(PathBuf),
 }
@@ -50,6 +63,18 @@ struct CliArgs {
     no_fbink: bool,
     countdown_remaining: Option<u32>,
     hold_progress_secs: f64,
+    // Slice 3 daemon / lifecycle options
+    cold_boot: bool,
+    keep_gui: bool,
+    no_rtc_mem: bool,
+    interval_override_secs: Option<u32>,
+    max_cycles: Option<u32>,
+    restore_on_exit: bool,
+    execute_restore: bool,
+    wipe_config: bool,
+    restore_reason: String,
+    binary_path: PathBuf,
+    log_path: Option<PathBuf>,
 }
 
 fn print_usage() {
@@ -61,18 +86,35 @@ fn print_usage() {
          \t--check-config                 Validate config.json, fonts, and next sleep plan\n\
          \t--dry-run                      Fetch forecasts, run ADR-010 synthesis, print summary\n\
          \t--once                         Fetch, synthesize, render PNG locally, and refresh via FBInk\n\
+         \t--daemon                       Run full Standalone RTC deep sleep loop (add --cold-boot for 30s guard)\n\
+         \t--boot-guard-only              Run interactive 30s cold-boot guard & evdev touch test only\n\
+         \t--probe-touch [secs]           Probe evdev touch calibration & live hitbox coordinates (default 10s)\n\
+         \t--restore                      Disable udev autostart, wipe CWA_API_KEY, and hot-restore Kobo UI\n\
+         \t--install-autostart            Install non-invasive udev rule & cold-boot launcher script\n\
+         \t--uninstall-autostart          Remove non-invasive udev autostart rule\n\
          \t--render-weather <out.png>     Render weather dashboard PNG to file (no FBInk)\n\
          \t--render-boot-guard <out.png>  Render 30s cold-boot guard PNG to file (no FBInk)\n\n\
          Options:\n\
          \t--config <path>                Path to config.json (default: {DEFAULT_CONFIG_PATH})\n\
+         \t--cold-boot                    Show 30s anti-ghost-touch boot guard before starting --daemon loop\n\
+         \t--keep-gui                     Do not stop or restart Kobo nickel/sickel (debug mode)\n\
+         \t--no-rtc-mem                   Stay awake instead of suspending to /sys/power/state=mem\n\
+         \t--interval <secs>              Override refresh interval in --daemon mode (min 15s)\n\
+         \t--max-cycles <n>               Stop --daemon cleanly after N weather cycles\n\
+         \t--no-restore-on-exit           Do not hot-restore nickel on --max-cycles or SIGTERM exit\n\
+         \t--execute-restore              Actually run safe restore if triggered during --boot-guard-only\n\
+         \t--wipe-config                  Delete entire config.json (not just CWA_API_KEY) during --restore\n\
+         \t--reason <text>                Reason tag recorded during --restore (default: manual_restore)\n\
+         \t--binary <path>                Binary path written into udev boot script (default: {DEFAULT_BINARY_PATH})\n\
+         \t--log <path>                   Override daemon log path (default: {DEFAULT_LOG_FILE})\n\
          \t--output <path>                Override PNG output path in --once mode (default: {DEFAULT_TMP_PNG_PATH})\n\
          \t--save-svg <path>              Also write intermediate SVG to file\n\
          \t--from-forecast <json>         Load SynthesizedForecastResponse JSON offline for --render-weather\n\
          \t--preview                      Skip device rotation for desktop viewing (landscape stays horizontal)\n\
          \t--orientation <orient>         Override orientation (landscape-right | landscape-left | portrait)\n\
          \t--font <path>                  Override font path (repeatable; replaces config.device.fontPaths)\n\
-         \t--no-fbink                     Skip FBInk screen refresh in --once mode\n\
-         \t--countdown <secs>             Remaining countdown seconds for --render-boot-guard\n\
+         \t--no-fbink                     Skip FBInk screen refresh\n\
+         \t--countdown <secs>             Countdown seconds for --render-boot-guard or --boot-guard-only\n\
          \t--hold-progress <secs>         Active restore-button hold seconds for --render-boot-guard\n\
          \t--json                         Output structured JSON summary\n\
          \t--timeout <secs>               HTTP request timeout in seconds (default: {DEFAULT_HTTP_TIMEOUT_SECS})\n\
@@ -82,7 +124,7 @@ fn print_usage() {
 }
 
 fn parse_args() -> Result<CliArgs, String> {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
     let mut config_path = PathBuf::from(DEFAULT_CONFIG_PATH);
     let mut mode = RunMode::None;
     let mut json_output = false;
@@ -96,6 +138,17 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut no_fbink = false;
     let mut countdown_remaining = None;
     let mut hold_progress_secs = 0.0;
+    let mut cold_boot = false;
+    let mut keep_gui = false;
+    let mut no_rtc_mem = false;
+    let mut interval_override_secs = None;
+    let mut max_cycles = None;
+    let mut restore_on_exit = true;
+    let mut execute_restore = false;
+    let mut wipe_config = false;
+    let mut restore_reason = "manual_restore".to_string();
+    let mut binary_path = PathBuf::from(DEFAULT_BINARY_PATH);
+    let mut log_path = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -112,6 +165,21 @@ fn parse_args() -> Result<CliArgs, String> {
             "--check-config" => mode = RunMode::CheckConfig,
             "--dry-run" => mode = RunMode::DryRun,
             "--once" => mode = RunMode::Once,
+            "--daemon" => mode = RunMode::Daemon,
+            "--boot-guard-only" => mode = RunMode::BootGuardOnly,
+            "--probe-touch" => {
+                let secs = if args.peek().is_some_and(|v| !v.starts_with('-')) {
+                    let val = args.next().unwrap();
+                    val.parse::<u64>()
+                        .map_err(|_| format!("Invalid --probe-touch duration: \"{val}\""))?
+                } else {
+                    10
+                };
+                mode = RunMode::ProbeTouch(secs);
+            }
+            "--restore" => mode = RunMode::Restore,
+            "--install-autostart" => mode = RunMode::InstallAutostart,
+            "--uninstall-autostart" => mode = RunMode::UninstallAutostart,
             "--render-weather" => {
                 let val = args
                     .next()
@@ -123,6 +191,48 @@ fn parse_args() -> Result<CliArgs, String> {
                     .next()
                     .ok_or_else(|| "--render-boot-guard requires an output PNG path".to_string())?;
                 mode = RunMode::RenderBootGuard(PathBuf::from(val));
+            }
+            "--cold-boot" => cold_boot = true,
+            "--keep-gui" => keep_gui = true,
+            "--no-rtc-mem" => no_rtc_mem = true,
+            "--interval" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--interval requires seconds".to_string())?;
+                interval_override_secs = Some(
+                    val.parse::<u32>()
+                        .map_err(|_| format!("Invalid --interval value: \"{val}\""))?,
+                );
+            }
+            "--max-cycles" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--max-cycles requires an integer".to_string())?;
+                max_cycles = Some(
+                    val.parse::<u32>()
+                        .map_err(|_| format!("Invalid --max-cycles value: \"{val}\""))?,
+                );
+            }
+            "--no-restore-on-exit" => restore_on_exit = false,
+            "--execute-restore" => execute_restore = true,
+            "--wipe-config" => wipe_config = true,
+            "--reason" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--reason requires a string".to_string())?;
+                restore_reason = val;
+            }
+            "--binary" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--binary requires a file path".to_string())?;
+                binary_path = PathBuf::from(val);
+            }
+            "--log" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--log requires a file path".to_string())?;
+                log_path = Some(PathBuf::from(val));
             }
             "--output" => {
                 let val = args
@@ -202,6 +312,17 @@ fn parse_args() -> Result<CliArgs, String> {
         no_fbink,
         countdown_remaining,
         hold_progress_secs,
+        cold_boot,
+        keep_gui,
+        no_rtc_mem,
+        interval_override_secs,
+        max_cycles,
+        restore_on_exit,
+        execute_restore,
+        wipe_config,
+        restore_reason,
+        binary_path,
+        log_path,
     })
 }
 
@@ -242,65 +363,9 @@ fn write_file_ensuring_parent(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|err| format!("Failed to write \"{}\": {err}", path.display()))
 }
 
-fn fetch_and_synthesize(
-    config: &StandaloneConfig,
-    timeout_secs: u64,
-    now: chrono::DateTime<Utc>,
-) -> Result<
-    (
-        SynthesizedForecastResponse,
-        Vec<reink_standalone::model::ProviderFetchOutcome>,
-    ),
-    String,
-> {
-    let http = HttpClient::new(timeout_secs);
-    let outcomes = fetch_all_providers(config, &http, now);
-
-    let location_ref = config.location.to_location_ref();
-    let window_start_ms = now.timestamp_millis();
-    let mut window_end_ms =
-        window_start_ms + (config.display.forecast_hours as i64) * 3600 * 1000;
-    if config.display.summary_mode == SummaryMode::SmartDay {
-        let smart_end_ms = compute_smart_day_end_ms(
-            now,
-            config.display.switch_to_tomorrow_hour,
-            config.display.overnight_end_hour,
-        );
-        if window_end_ms < smart_end_ms {
-            window_end_ms = smart_end_ms;
-        }
-    }
-
-    let synth_opts = SynthesisEngineOptions {
-        primary_provider_id: config.providers.primary_provider_id.clone(),
-        ..SynthesisEngineOptions::default()
-    };
-
-    let forecast = synthesize_forecast(
-        &SynthesizeInput {
-            location: &location_ref,
-            outcomes: &outcomes,
-            provider_configs: &[],
-            generated_at: None,
-            now,
-            window: Some((window_start_ms, window_end_ms)),
-            summary_focus: Some(SummaryFocusOptions {
-                mode: config.display.summary_mode,
-                reference_time: Some(now),
-                switch_to_tomorrow_hour: config.display.switch_to_tomorrow_hour,
-                overnight_end_hour: config.display.overnight_end_hour,
-            }),
-        },
-        &synth_opts,
-    )?;
-
-    Ok((forecast, outcomes))
-}
-
 fn load_forecast_from_json(path: &Path) -> Result<SynthesizedForecastResponse, String> {
     let raw = fs::read_to_string(path)
         .map_err(|err| format!("Failed to read forecast JSON \"{}\": {err}", path.display()))?;
-    // Accept either raw SynthesizedForecastResponse or wrapper { "forecast": ... } from --dry-run --json
     if let Ok(direct) = serde_json::from_str::<SynthesizedForecastResponse>(&raw) {
         return Ok(direct);
     }
@@ -316,9 +381,162 @@ fn load_forecast_from_json(path: &Path) -> Result<SynthesizedForecastResponse, S
     ))
 }
 
+fn run_probe_touch(
+    config: &StandaloneConfig,
+    orientation: Orientation,
+    duration_secs: u64,
+) -> Result<(), String> {
+    let spec = build_display_spec(config);
+    let hitboxes = compute_boot_guard_hitboxes(&spec, orientation, false);
+    let fbink_env = probe_fbink_env(&config.device.fbink_bin);
+
+    println!("=== reink-standalone --probe-touch ({duration_secs}s) ===");
+    println!("Touch device: {}", config.boot_guard.touch_device);
+    println!("FBInk env: {:?}", fbink_env);
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::time::Duration;
+        use reink_standalone::evdev::{
+            ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, ABS_MT_TRACKING_ID, EV_ABS, EV_SYN,
+            LinuxEvdevReader, SYN_REPORT,
+        };
+
+        let reader = LinuxEvdevReader::open(&config.boot_guard.touch_device)?;
+        println!("EVIOCGABS range: {:?}", reader.abs_range());
+        let cal = TouchCalibration::resolve(
+            &spec,
+            &config.boot_guard,
+            fbink_env.as_ref(),
+            reader.abs_range(),
+        );
+        println!("Resolved calibration: {:?}", cal);
+        println!("Restore hitbox (FB): {:?}", hitboxes.restore_button);
+        println!("EnterNow hitbox (FB): {:?}", hitboxes.enter_now_button);
+        println!("Listening for touch events...");
+
+        reader.flush_pending();
+        let deadline = Instant::now() + Duration::from_secs(duration_secs.max(1));
+        let mut slot = 0i32;
+        let mut tid = -1i32;
+        let mut rx: Option<i32> = None;
+        let mut ry: Option<i32> = None;
+
+        while Instant::now() < deadline {
+            for ev in reader.poll_and_drain(100)? {
+                match (ev.ev_type, ev.code) {
+                    (EV_ABS, ABS_MT_SLOT) => slot = ev.value,
+                    (EV_ABS, ABS_MT_TRACKING_ID) => tid = ev.value,
+                    (EV_ABS, ABS_MT_POSITION_X) => rx = Some(ev.value),
+                    (EV_ABS, ABS_MT_POSITION_Y) => ry = Some(ev.value),
+                    (EV_SYN, SYN_REPORT) => {
+                        if tid < 0 {
+                            println!("  [UP]   slot={slot}");
+                        } else if let (Some(x), Some(y)) = (rx, ry) {
+                            let (fx, fy) = cal.map_raw_to_framebuffer(x, y);
+                            let in_restore = hitboxes.restore_button.contains(fx, fy);
+                            let in_enter = hitboxes.enter_now_button.contains(fx, fy);
+                            println!(
+                                "  [DOWN] slot={slot} tid={tid} raw=({x},{y}) -> fb=({fx:.1},{fy:.1}) restore={in_restore} enter={in_enter}"
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let cal = TouchCalibration::resolve(&spec, &config.boot_guard, fbink_env.as_ref(), None);
+        println!("Resolved calibration (non-Linux host): {:?}", cal);
+        println!("Restore hitbox (FB): {:?}", hitboxes.restore_button);
+        println!("EnterNow hitbox (FB): {:?}", hitboxes.enter_now_button);
+        Ok(())
+    }
+}
+
 fn run() -> Result<(), String> {
     let total_start = Instant::now();
     let args = parse_args()?;
+
+    // Handle --restore even if config.json is missing or corrupted (safety first!)
+    if args.mode == RunMode::Restore {
+        let maybe_cfg = StandaloneConfig::load_from_path(&args.config_path).ok();
+        let logger = AgentLogger::new(
+            args.log_path
+                .clone()
+                .or_else(|| Some(PathBuf::from(DEFAULT_LOG_FILE))),
+            maybe_cfg.as_ref().and_then(|c| c.effective_cwa_api_key()),
+            maybe_cfg
+                .as_ref()
+                .map(|c| c.schedule.timezone_offset_minutes)
+                .unwrap_or(480),
+            !args.json_output,
+        );
+        let report = perform_safe_restore(
+            &args.config_path,
+            maybe_cfg.as_ref(),
+            &args.restore_reason,
+            args.wipe_config,
+            args.keep_gui,
+            None,
+            &logger,
+        );
+        if args.json_output {
+            let payload = serde_json::json!({
+                "ok": true,
+                "reason": report.reason,
+                "udevRuleRemoved": report.udev_rule_removed,
+                "cwaApiKeyWiped": report.cwa_api_key_wiped,
+                "restoreFlagRemoved": report.restore_flag_removed,
+                "nickelRestored": report.nickel_restored,
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
+            );
+        } else {
+            println!(
+                "Safe restore complete (reason={}, udevRemoved={}, keyWiped={}, flagRemoved={}, nickelRestored={})",
+                report.reason,
+                report.udev_rule_removed,
+                report.cwa_api_key_wiped,
+                report.restore_flag_removed,
+                report.nickel_restored
+            );
+        }
+        return Ok(());
+    }
+
+    if args.mode == RunMode::UninstallAutostart {
+        let maybe_cfg = StandaloneConfig::load_from_path(&args.config_path).ok();
+        let udev_path = maybe_cfg
+            .as_ref()
+            .map(|c| c.boot_guard.udev_rule_path.as_str())
+            .unwrap_or("/etc/udev/rules.d/99-reink-standalone.rules");
+        let removed = disable_udev_autostart(Path::new(udev_path))?;
+        if args.json_output {
+            let payload = serde_json::json!({
+                "ok": true,
+                "udevRulePath": udev_path,
+                "removed": removed,
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
+            );
+        } else {
+            println!(
+                "udev autostart ({udev_path}): {}",
+                if removed { "removed" } else { "already absent" }
+            );
+        }
+        return Ok(());
+    }
+
     let config = StandaloneConfig::load_from_path(&args.config_path)?;
     let now = Utc::now();
     let sleep_plan = compute_next_sleep_plan(now, &config.schedule);
@@ -326,10 +544,137 @@ fn run() -> Result<(), String> {
     match &args.mode {
         RunMode::None => {
             return Err(
-                "Please specify a mode: --check-config, --dry-run, --once, --render-weather <out.png>, or --render-boot-guard <out.png>. \
-                 Full RTC/evdev daemon mode arrives in Slice 3 (SESSION-019)."
+                "Please specify a mode: --check-config, --dry-run, --once, --daemon, \
+                 --boot-guard-only, --probe-touch, --restore, --install-autostart, \
+                 --uninstall-autostart, --render-weather <out.png>, or --render-boot-guard <out.png>."
                     .to_string(),
             );
+        }
+        RunMode::Restore | RunMode::UninstallAutostart => unreachable!(),
+        RunMode::InstallAutostart => {
+            install_udev_autostart(
+                Path::new(&config.boot_guard.udev_rule_path),
+                Path::new(&config.boot_guard.boot_script_path),
+                &args.binary_path,
+                &args.config_path,
+                &config.boot_guard.restore_flag_path,
+            )?;
+            if args.json_output {
+                let payload = serde_json::json!({
+                    "ok": true,
+                    "udevRulePath": config.boot_guard.udev_rule_path,
+                    "bootScriptPath": config.boot_guard.boot_script_path,
+                    "binaryPath": args.binary_path.display().to_string(),
+                    "configPath": args.config_path.display().to_string(),
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!(
+                    "Installed udev autostart:\n  rule:   {}\n  script: {}\n  binary: {}\n  config: {}",
+                    config.boot_guard.udev_rule_path,
+                    config.boot_guard.boot_script_path,
+                    args.binary_path.display(),
+                    args.config_path.display()
+                );
+            }
+            return Ok(());
+        }
+        RunMode::ProbeTouch(secs) => {
+            let orientation = effective_orientation(&args, &config)?;
+            return run_probe_touch(&config, orientation, *secs);
+        }
+        RunMode::BootGuardOnly => {
+            install_signal_handlers();
+            let mut bg_config = config.clone();
+            if let Some(secs) = args.countdown_remaining {
+                bg_config.boot_guard.countdown_seconds = secs.max(1);
+            }
+            let font_paths = effective_font_paths(&args, &bg_config);
+            let fonts = load_fonts(&font_paths)?;
+            let orientation = effective_orientation(&args, &bg_config)?;
+            let logger = AgentLogger::new(
+                args.log_path.clone(),
+                bg_config.effective_cwa_api_key(),
+                bg_config.schedule.timezone_offset_minutes,
+                !args.json_output,
+            );
+
+            if !args.keep_gui {
+                stop_kobo_ui(&logger);
+            }
+
+            let outcome = run_boot_guard(
+                BootGuardRunOptions {
+                    config: &bg_config,
+                    fonts: &fonts,
+                    orientation,
+                    no_fbink: args.no_fbink,
+                    stop_file_path: Path::new(DEFAULT_STOP_FILE),
+                },
+                &logger,
+            )?;
+
+            let mut restored = false;
+            if args.execute_restore
+                && matches!(
+                    outcome,
+                    BootGuardOutcome::RestoreLongPress | BootGuardOutcome::RestoreFlag { .. }
+                )
+            {
+                let report = perform_safe_restore(
+                    &args.config_path,
+                    Some(&bg_config),
+                    outcome.as_str(),
+                    args.wipe_config,
+                    args.keep_gui,
+                    None,
+                    &logger,
+                );
+                restored = report.nickel_restored;
+            }
+
+            if args.json_output {
+                let payload = serde_json::json!({
+                    "ok": true,
+                    "outcome": outcome.as_str(),
+                    "executedRestore": args.execute_restore,
+                    "nickelRestored": restored,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!(
+                    "Boot guard finished: outcome={} (executedRestore={})",
+                    outcome.as_str(),
+                    args.execute_restore
+                );
+            }
+            return Ok(());
+        }
+        RunMode::Daemon => {
+            let font_paths = effective_font_paths(&args, &config);
+            let orientation = effective_orientation(&args, &config)?;
+            return run_daemon(DaemonOptions {
+                config_path: args.config_path.clone(),
+                config,
+                font_paths,
+                orientation,
+                timeout_secs: args.timeout_secs,
+                cold_boot: args.cold_boot,
+                keep_gui: args.keep_gui,
+                no_fbink: args.no_fbink,
+                no_rtc_mem: args.no_rtc_mem,
+                interval_override_secs: args.interval_override_secs,
+                max_cycles: args.max_cycles,
+                restore_on_exit: args.restore_on_exit,
+                log_path: args.log_path.clone(),
+                echo_stderr: true,
+            });
         }
         RunMode::CheckConfig => {
             let cwa_active =
@@ -346,6 +691,13 @@ fn run() -> Result<(), String> {
                     "fontFaces": font_status.as_ref().map(|f| f.loaded_faces).unwrap_or(0),
                     "fontFamilies": font_status.as_ref().map(|f| f.families.clone()).unwrap_or_default(),
                     "nextSleep": sleep_plan,
+                    "bootGuard": {
+                        "countdownSeconds": config.boot_guard.countdown_seconds,
+                        "restoreHoldSeconds": config.boot_guard.restore_hold_seconds,
+                        "restoreFlagPath": config.boot_guard.restore_flag_path,
+                        "touchDevice": config.boot_guard.touch_device,
+                        "udevRulePath": config.boot_guard.udev_rule_path,
+                    }
                 });
                 println!(
                     "{}",
@@ -374,6 +726,14 @@ fn run() -> Result<(), String> {
                     Err(e) => println!("Fonts: WARNING ({e})"),
                 }
                 println!(
+                    "Boot guard: {}s countdown (step {}s), {}s hold, touch={}, restoreFlag={}",
+                    config.boot_guard.countdown_seconds,
+                    config.boot_guard.countdown_step_seconds,
+                    config.boot_guard.restore_hold_seconds,
+                    config.boot_guard.touch_device,
+                    config.boot_guard.restore_flag_path
+                );
+                println!(
                     "Next sleep: {}s (inNightSleep={}, wakeAt={})",
                     sleep_plan.seconds,
                     sleep_plan.in_night_sleep,
@@ -383,7 +743,7 @@ fn run() -> Result<(), String> {
             return Ok(());
         }
         RunMode::DryRun => {
-            let (forecast, outcomes) = fetch_and_synthesize(&config, args.timeout_secs, now)?;
+            let (forecast, outcomes) = fetch_and_synthesize_forecast(&config, args.timeout_secs, now)?;
             if args.json_output {
                 let payload = serde_json::json!({
                     "forecast": forecast,
@@ -545,7 +905,7 @@ fn run() -> Result<(), String> {
             let forecast = if let Some(json_path) = &args.from_forecast_path {
                 load_forecast_from_json(json_path)?
             } else {
-                fetch_and_synthesize(&config, args.timeout_secs, now)?.0
+                fetch_and_synthesize_forecast(&config, args.timeout_secs, now)?.0
             };
             let fetch_ms = fetch_start.elapsed().as_millis();
 
@@ -623,7 +983,8 @@ fn run() -> Result<(), String> {
             let font_ms = font_start.elapsed().as_millis();
 
             let fetch_start = Instant::now();
-            let (forecast, outcomes) = fetch_and_synthesize(&config, args.timeout_secs, now)?;
+            let (forecast, outcomes) =
+                fetch_and_synthesize_forecast(&config, args.timeout_secs, now)?;
             let fetch_ms = fetch_start.elapsed().as_millis();
 
             let orientation = effective_orientation(&args, &config)?;

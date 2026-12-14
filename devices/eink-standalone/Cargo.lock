@@ -923,6 +923,7 @@ name = "reink-standalone"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "libc",
  "resvg",
  "rustls",
  "rustls-rustcrypto",

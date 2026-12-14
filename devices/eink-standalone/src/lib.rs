@@ -1,6 +1,9 @@
 pub mod config;
+pub mod daemon;
+pub mod evdev;
 pub mod fbink;
 pub mod http;
+pub mod kobo;
 pub mod model;
 pub mod providers;
 pub mod render;

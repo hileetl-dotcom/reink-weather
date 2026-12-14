@@ -132,3 +132,25 @@ pub fn read_peak_rss_kb() -> Option<u64> {
     }
     None
 }
+
+/// Best-effort centered full-screen ASCII status message via FBInk (for immediate restore feedback).
+pub fn show_fbink_centered_message(fbink_bin: &str, message: &str) {
+    let bin_path = Path::new(fbink_bin);
+    if !bin_path.exists() {
+        return;
+    }
+    let _ = Command::new(bin_path)
+        .args(["-q", "-c", "-f", "-m", "-M", message])
+        .output();
+}
+
+/// Best-effort single-line footer status via FBInk (non-clearing, fast partial update).
+pub fn show_fbink_footer_message(fbink_bin: &str, message: &str) {
+    let bin_path = Path::new(fbink_bin);
+    if !bin_path.exists() {
+        return;
+    }
+    let _ = Command::new(bin_path)
+        .args(["-q", "-x", "1", "-y", "-1", message])
+        .output();
+}

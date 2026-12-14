@@ -232,10 +232,26 @@ pub struct BootGuardConfig {
     pub countdown_step_seconds: u32,
     #[serde(default = "default_restore_hold_seconds")]
     pub restore_hold_seconds: u32,
+    #[serde(default = "default_enter_now_min_press_ms")]
+    pub enter_now_min_press_ms: u32,
     #[serde(default = "default_restore_flag_path")]
     pub restore_flag_path: String,
     #[serde(default = "default_touch_device")]
     pub touch_device: String,
+    #[serde(default)]
+    pub touch_swap_axes: Option<bool>,
+    #[serde(default)]
+    pub touch_mirror_x: Option<bool>,
+    #[serde(default)]
+    pub touch_mirror_y: Option<bool>,
+    #[serde(default)]
+    pub touch_max_x: Option<i32>,
+    #[serde(default)]
+    pub touch_max_y: Option<i32>,
+    #[serde(default = "default_udev_rule_path")]
+    pub udev_rule_path: String,
+    #[serde(default = "default_boot_script_path")]
+    pub boot_script_path: String,
 }
 
 impl Default for BootGuardConfig {
@@ -244,8 +260,16 @@ impl Default for BootGuardConfig {
             countdown_seconds: default_countdown_seconds(),
             countdown_step_seconds: default_countdown_step_seconds(),
             restore_hold_seconds: default_restore_hold_seconds(),
+            enter_now_min_press_ms: default_enter_now_min_press_ms(),
             restore_flag_path: default_restore_flag_path(),
             touch_device: default_touch_device(),
+            touch_swap_axes: None,
+            touch_mirror_x: None,
+            touch_mirror_y: None,
+            touch_max_x: None,
+            touch_max_y: None,
+            udev_rule_path: default_udev_rule_path(),
+            boot_script_path: default_boot_script_path(),
         }
     }
 }
@@ -443,11 +467,20 @@ fn default_countdown_step_seconds() -> u32 {
 fn default_restore_hold_seconds() -> u32 {
     3
 }
+fn default_enter_now_min_press_ms() -> u32 {
+    150
+}
 fn default_restore_flag_path() -> String {
     "/mnt/onboard/.kobo/reink-restore".to_string()
 }
 fn default_touch_device() -> String {
     "/dev/input/event1".to_string()
+}
+fn default_udev_rule_path() -> String {
+    "/etc/udev/rules.d/99-reink-standalone.rules".to_string()
+}
+fn default_boot_script_path() -> String {
+    "/usr/local/reink-weather/bin/reink-standalone-boot.sh".to_string()
 }
 
 #[cfg(test)]

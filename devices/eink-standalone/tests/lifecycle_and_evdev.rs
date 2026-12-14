@@ -1,0 +1,274 @@
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use reink_standalone::config::StandaloneConfig;
+use reink_standalone::evdev::{
+    ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, ABS_MT_TRACKING_ID, ABS_X, ABS_Y, BTN_TOUCH,
+    BootGuardTouchMachine, EV_ABS, EV_KEY, EV_SYN, InputEvent, SYN_REPORT, TouchCalibration,
+    TouchDecision,
+};
+use reink_standalone::kobo::{
+    AgentLogger, install_udev_autostart, perform_safe_restore, render_udev_boot_script,
+    render_udev_rule,
+};
+use reink_standalone::render::boot_guard_svg::compute_boot_guard_hitboxes;
+use reink_standalone::render::{DisplaySpec, Orientation};
+
+fn unique_tmp_dir(tag: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("reink-lifecycle-test-{tag}-{nanos}"));
+    fs::create_dir_all(&dir).expect("create tmp dir");
+    dir
+}
+
+fn clara_calibration() -> TouchCalibration {
+    TouchCalibration {
+        fb_width: 1072,
+        fb_height: 1448,
+        raw_min_x: 0,
+        raw_max_x: 1447,
+        raw_min_y: 0,
+        raw_max_y: 1071,
+        swap_axes: true,
+        mirror_x: true,
+        mirror_y: false,
+    }
+}
+
+fn fb_to_clara_raw(fb_x: f64, fb_y: f64) -> (i32, i32) {
+    let raw_x = fb_y.round() as i32;
+    let raw_y = (1071.0 - fb_x).round() as i32;
+    (raw_x, raw_y)
+}
+
+fn mt_events(slot: i32, tid: i32, x: Option<i32>, y: Option<i32>) -> Vec<InputEvent> {
+    let mut evs = vec![
+        InputEvent {
+            timestamp_us: 0,
+            ev_type: EV_ABS,
+            code: ABS_MT_SLOT,
+            value: slot,
+        },
+        InputEvent {
+            timestamp_us: 0,
+            ev_type: EV_ABS,
+            code: ABS_MT_TRACKING_ID,
+            value: tid,
+        },
+    ];
+    if let Some(rx) = x {
+        evs.push(InputEvent {
+            timestamp_us: 0,
+            ev_type: EV_ABS,
+            code: ABS_MT_POSITION_X,
+            value: rx,
+        });
+    }
+    if let Some(ry) = y {
+        evs.push(InputEvent {
+            timestamp_us: 0,
+            ev_type: EV_ABS,
+            code: ABS_MT_POSITION_Y,
+            value: ry,
+        });
+    }
+    evs.push(InputEvent {
+        timestamp_us: 0,
+        ev_type: EV_SYN,
+        code: SYN_REPORT,
+        value: 0,
+    });
+    evs
+}
+
+#[test]
+fn boot_guard_touch_machine_works_across_all_orientations_with_ghost_noise() {
+    let spec = DisplaySpec::from_dimensions(1072, 1448, "kobo-clara-2e", None);
+    let cal = clara_calibration();
+
+    for orientation in [
+        Orientation::LandscapeRight,
+        Orientation::LandscapeLeft,
+        Orientation::Portrait,
+    ] {
+        let hitboxes = compute_boot_guard_hitboxes(&spec, orientation, false);
+        let mut machine = BootGuardTouchMachine::new(cal, hitboxes, 3, 150);
+
+        // Center of restore button
+        let rc_x = hitboxes.restore_button.x + hitboxes.restore_button.width / 2.0;
+        let rc_y = hitboxes.restore_button.y + hitboxes.restore_button.height / 2.0;
+        let (r_raw_x, r_raw_y) = fb_to_clara_raw(rc_x, rc_y);
+
+        // Start genuine hold on slot 0 while ghost noise fires on slot 1 outside the button
+        for ev in mt_events(0, 100, Some(r_raw_x), Some(r_raw_y)) {
+            assert_eq!(machine.process_event(ev, 5000), TouchDecision::None);
+        }
+        let (ghost_x, ghost_y) = fb_to_clara_raw(10.0, 10.0);
+        for ev in mt_events(1, 101, Some(ghost_x), Some(ghost_y)) {
+            assert_eq!(machine.process_event(ev, 6000), TouchDecision::None);
+        }
+        for ev in mt_events(1, -1, None, None) {
+            assert_eq!(machine.process_event(ev, 6050), TouchDecision::None);
+        }
+
+        // Slot 0 hold must survive unrelated ghost noise on slot 1 and trigger at +3000ms
+        assert!(machine.is_holding_restore());
+        assert_eq!(machine.tick(7950), TouchDecision::None);
+        assert_eq!(
+            machine.tick(8000),
+            TouchDecision::RestoreTriggered,
+            "restore hold failed for orientation {:?}",
+            orientation
+        );
+
+        // Fresh machine: sustained 500ms hold on EnterNow triggers even before lift
+        let mut machine2 = BootGuardTouchMachine::new(cal, hitboxes, 3, 150);
+        let ec_x = hitboxes.enter_now_button.x + hitboxes.enter_now_button.width / 2.0;
+        let ec_y = hitboxes.enter_now_button.y + hitboxes.enter_now_button.height / 2.0;
+        let (e_raw_x, e_raw_y) = fb_to_clara_raw(ec_x, ec_y);
+
+        for ev in mt_events(0, 200, Some(e_raw_x), Some(e_raw_y)) {
+            assert_eq!(machine2.process_event(ev, 1000), TouchDecision::None);
+        }
+        assert_eq!(machine2.tick(1450), TouchDecision::None);
+        assert_eq!(
+            machine2.tick(1500),
+            TouchDecision::EnterNowTriggered,
+            "enter-now hold failed for orientation {:?}",
+            orientation
+        );
+    }
+}
+
+#[test]
+fn single_touch_protocol_fallback_works_for_legacy_devices() {
+    let spec = DisplaySpec::from_dimensions(1072, 1448, "kobo-clara-2e", None);
+    let hitboxes = compute_boot_guard_hitboxes(&spec, Orientation::LandscapeRight, false);
+    let cal = clara_calibration();
+    let mut machine = BootGuardTouchMachine::new(cal, hitboxes, 3, 150);
+
+    let rc_x = hitboxes.restore_button.x + hitboxes.restore_button.width / 2.0;
+    let rc_y = hitboxes.restore_button.y + hitboxes.restore_button.height / 2.0;
+    let (raw_x, raw_y) = fb_to_clara_raw(rc_x, rc_y);
+
+    let down_events = [
+        InputEvent {
+            timestamp_us: 0,
+            ev_type: EV_ABS,
+            code: ABS_X,
+            value: raw_x,
+        },
+        InputEvent {
+            timestamp_us: 0,
+            ev_type: EV_ABS,
+            code: ABS_Y,
+            value: raw_y,
+        },
+        InputEvent {
+            timestamp_us: 0,
+            ev_type: EV_KEY,
+            code: BTN_TOUCH,
+            value: 1,
+        },
+        InputEvent {
+            timestamp_us: 0,
+            ev_type: EV_SYN,
+            code: SYN_REPORT,
+            value: 0,
+        },
+    ];
+    for ev in down_events {
+        assert_eq!(machine.process_event(ev, 1000), TouchDecision::None);
+    }
+    assert!(machine.is_holding_restore());
+    assert_eq!(machine.tick(4000), TouchDecision::RestoreTriggered);
+}
+
+#[test]
+fn safe_restore_removes_udev_rule_wipes_key_and_clears_escape_flag() {
+    let dir = unique_tmp_dir("safe-restore");
+    let cfg_path = dir.join("config.json");
+    let udev_path = dir.join("99-reink-standalone.rules");
+    let script_path = dir.join("reink-standalone-boot.sh");
+    let flag_path = dir.join("reink-restore");
+    let log_path = dir.join("standalone.log");
+    let bin_path = dir.join("reink-standalone");
+
+    let secret = "CWA-DEMO-SECRET-XYZ-42";
+    let mut cfg = StandaloneConfig::parse_json(include_str!("../config.example.json"))
+        .expect("example config");
+    cfg.providers.cwa.api_key = secret.to_string();
+    cfg.boot_guard.restore_flag_path = flag_path.display().to_string();
+    cfg.boot_guard.udev_rule_path = udev_path.display().to_string();
+    cfg.boot_guard.boot_script_path = script_path.display().to_string();
+
+    fs::write(
+        &cfg_path,
+        serde_json::to_string_pretty(&cfg).expect("serialize"),
+    )
+    .expect("write config");
+    fs::write(&flag_path, "restore").expect("write escape flag");
+    install_udev_autostart(
+        &udev_path,
+        &script_path,
+        &bin_path,
+        &cfg_path,
+        &cfg.boot_guard.restore_flag_path,
+    )
+    .expect("install udev");
+
+    let logger = AgentLogger::new(Some(log_path.clone()), Some(secret.to_string()), 480, false);
+    let report = perform_safe_restore(
+        &cfg_path,
+        Some(&cfg),
+        "boot_guard_long_press",
+        false,
+        true,
+        None,
+        &logger,
+    );
+
+    assert!(report.udev_rule_removed);
+    assert!(report.cwa_api_key_wiped);
+    assert!(report.restore_flag_removed);
+    assert!(!udev_path.exists());
+    assert!(!flag_path.exists());
+
+    let scrubbed_cfg = fs::read_to_string(&cfg_path).expect("read scrubbed config");
+    assert!(!scrubbed_cfg.contains(secret));
+    let parsed_after = StandaloneConfig::parse_json(&scrubbed_cfg).expect("still valid JSON");
+    assert!(parsed_after.providers.cwa.api_key.is_empty());
+
+    let log_text = fs::read_to_string(&log_path).expect("read log");
+    assert!(!log_text.contains(secret));
+    assert!(log_text.contains("SAFE RESTORE COMPLETE"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn checked_in_udev_assets_match_generated_templates() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("udev");
+    let checked_rule = fs::read_to_string(root.join("99-reink-standalone.rules"))
+        .expect("checked-in udev rule");
+    let checked_script = fs::read_to_string(root.join("reink-standalone-boot.sh"))
+        .expect("checked-in boot script");
+
+    assert_eq!(
+        checked_rule,
+        render_udev_rule("/usr/local/reink-weather/bin/reink-standalone-boot.sh")
+    );
+    assert_eq!(
+        checked_script,
+        render_udev_boot_script(
+            "/usr/local/reink-weather/bin/reink-standalone",
+            "/mnt/onboard/.adds/reink-weather/config.json",
+            "/mnt/onboard/.kobo/reink-restore",
+            "/etc/udev/rules.d/99-reink-standalone.rules",
+        )
+    );
+}

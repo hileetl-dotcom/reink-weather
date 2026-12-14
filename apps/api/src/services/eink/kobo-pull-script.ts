@@ -471,11 +471,15 @@ restore_kobo_ui() {
   RESTORED=1
   log_msg "EXITING Kobo pull loop (reason=$REASON, cycles=$CYCLE)"
   clear_wakealarm
-  ensure_wifi_connected || true
   rm -f "$PID_FILE" "$STOP_FILE" 2>/dev/null || true
   show_centered_screen "Pull Mode Stopped ($REASON). Restoring Kobo UI..."
   if [ "$KEEP_GUI" -eq 0 ]; then
     if ! pidof nickel >/dev/null 2>&1; then
+      # Cleanly power off Wi-Fi before starting nickel so nickel initializes Wi-Fi cleanly
+      # without colliding on a pre-existing wpa_supplicant / moal instance.
+      wifi_power_off
+      killall dhcpcd-dbus 2>/dev/null || true
+      sleep 1
       if [ -f "$NICKEL_ENV_FILE" ]; then
         . "$NICKEL_ENV_FILE" 2>/dev/null || true
       else
@@ -487,6 +491,8 @@ restore_kobo_ui() {
       sleep 1
       (nohup /usr/local/Kobo/nickel -platform kobo -skipFontLoad </dev/null >/dev/null 2>&1 &)
     fi
+  else
+    ensure_wifi_connected || true
   fi
 }
 

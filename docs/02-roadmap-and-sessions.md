@@ -1,6 +1,6 @@
 # 階段里程碑與多 Session 分工規劃
 
-> 狀態：`v1.9`  
+> 狀態：`v1.10`  
 > 最後更新：2026-12-14
 
 ---
@@ -145,11 +145,17 @@
   - **FBInk 串接與單發刷屏 CLI**：新增 `src/fbink.rs`（讀取 Kobo `/sys/class/power_supply/battery` 電量與充電狀態、選填前光/色溫、`FBInk` 全刷/局刷呼叫、讀取 Linux `/proc/self/status` `VmHWM` 峰值記憶體），擴充 CLI 支援 `--once`、`--render-weather`、`--render-boot-guard`、`--from-forecast`、`--preview`、`--orientation`、`--font`、`--no-fbink`、`--save-svg`。
   - **驗證與實機量測**：全倉 TS 測試 **175/175**、型別檢查與建置通過；Rust 測試 **14/14** 通過（含渲染與碰撞箱整合測試）；macOS 零 Docker 交叉編譯產出 **`3.0 MB`** 靜態 ARMv7 執行檔（stripped）；完成本機 PNG 視覺檢視與實體 **Kobo Clara 2E（FW 4.38.23852）** 零 Key（Open-Meteo）與雙來源（CWA `F-D0047-061` + Open-Meteo）實機 `--once` 刷屏驗證（字型載入 **8–11 ms**、本機 `1072×1448` 算圖 **0.95–0.96 s**、`FBInk` 全刷 **0.15 s**、總耗時 **2.4–2.5 s**、峰值記憶體 **19.4–19.5 MiB**），詳見 `docs/handoff/SESSION-018-standalone-local-render-and-kobo-once.md`。
 
-### Session 019（規劃中）：Standalone 完整裝置生命週期（RTC 循環、30 秒長按緩衝、`udev` 自啟與逃生門）（Slice 3）
-- **目標**：
-  - 整合 Kobo 硬體控制：`sickel`-first 停用與 6 秒熱恢復、`/dev/ntx_io` `ioctl(208, 0/1)` + `moal`/`mlan` Wi-Fi 斷電重連、`bd71828-rtc` 深度休眠循環。
-  - 實作 Linux `evdev`（`/dev/input/event1`）座標轉換與抗幽靈觸控 3 秒持續長按退出鈕、每 5 秒步進倒數、`.kobo/reink-restore` 逃生門、Restore 同步清除 `CWA_API_KEY`，以及非侵入式 `/etc/udev/rules.d/99-reink-standalone.rules` 開機自啟。
-- **完成條件**：Clara 2E 實機通過冷開機 30 秒緩衝、長按 3 秒還原、`.kobo/reink-restore` 逃生門與純電池多輪 RTC 獨立刷屏驗收。
+### Session 019（已完成）：Standalone 完整裝置生命週期（RTC 循環、30 秒長按緩衝、`udev` 自啟與逃生門）（Slice 3）
+- **產出**：
+  - **Linux `evdev` 觸控解碼與抗幽靈觸控狀態機（`devices/eink-standalone/src/evdev.rs`）**：
+    - 精準對接 32-bit ARM Linux 4.1.15 核心 16-byte `struct input_event` ABI（避開 musl 1.2 64-bit `time_t` 24-byte 錯位）與 `EVIOCGABS`（實測 Clara 2E `fts_ts` 回報 `0..1448 × 0..1072`），並整合 `FBInk -e` 機型偵測與 `config.json` 覆寫旗標，直接複用 Slice 2 `compute_boot_guard_hitboxes`。
+    - 實作 MT Protocol B（含 Protocol A 與單點觸控回退）抗幽靈觸控狀態機：退出鈕須同一 `(slot, tracking_id)` 於框內持續按住滿 3 秒（短脈衝／飄移／多點雜訊皆重設，長按中自動暫停倒數歸零）；「立即進入」鈕內建 150ms 短脈衝濾波。
+  - **Kobo 硬體生命週期與安全還原（`devices/eink-standalone/src/kobo.rs`、`src/daemon.rs`）**：
+    - 實作 `sickel`-first 停用（同步停用冷開機 `on-animator.sh`/`update-animator.sh`/`pickel`/`sickel-launcher.sh`，避免開機動畫覆蓋緩衝畫面）、原生 Rust `/dev/ntx_io` `ioctl(208, 0/1)` Wi-Fi 斷電／冷重連（附 `ntx-io` 執行檔與舊款 `sdio_wifi_pwr.ko` 備援，並強制注入完整 `/sbin` `PATH` 解決 `udevd` 缺路徑問題）、`bd71828-rtc` `mem` 深度休眠循環，以及密鑰自動遮蔽之 200 KiB 輪轉日誌。
+    - 修復實機發現之「熱恢復後 Wi-Fi 遭 `nickel` 關斷」問題：於熱恢復啟動 `hindenburg` + `nickel` 前乾淨卸載既有 `wpa_supplicant`/`dhcpcd`/`dhcpcd-dbus`/`moal`/`mlan` 與電源（同步回填至 `KoboDriver` 與 `kobo-pull-script.ts`），恢復後 `nickel` 自動連回 Wi-Fi 免手動開啟。
+    - 實作完整逃生門與安全還原（`--restore`、3 秒長按退出、`.kobo/reink-restore`）：自動移除 `udev` 規則、原子性抹除 `config.json` 內之 `CWA_API_KEY`、清除旗標並 6 秒熱恢復原廠介面。
+  - **非侵入式 `udev` 冷開機自啟（`devices/eink-standalone/udev/`）**：新增 `99-reink-standalone.rules`（`KERNEL=="loop0", ACTION=="add", ENV{STARTUP}!="1"`，零修改 `/etc/init.d/rcS`）與 `reink-standalone-boot.sh`（原子鎖防重入、背景 fork、優先檢查 `.kobo/reink-restore`），並擴充 CLI 支援 `--daemon`、`--cold-boot`、`--boot-guard-only`、`--probe-touch`、`--restore`、`--install-autostart`、`--uninstall-autostart`。
+  - **驗證與 Clara 2E 實機全項驗收**：全倉 TS 測試 **175/175**、Rust 測試 **25/25** 通過，ARMv7 靜態執行檔 **`3.1 MB`**（零警告）；於實體 **Kobo Clara 2E（FW 4.38.23852）**全數通過：`.kobo/reink-restore` 逃生門＋金鑰抹除、純電池 2 輪端到端 RTC 深度休眠（`RTC_WAKE rc=0 slept=20s` 誤差 0 秒、冷重連 8s、峰值記憶體 `19.6 MiB`）、30 秒緩衝實體觸控「立即進入」與「長按 3 秒還原」＋熱恢復後 Wi-Fi 自動重連，以及真實 `reboot` 冷開機 `udev` 自動接管與安全退出，詳見 `docs/handoff/SESSION-019-standalone-kobo-rtc-evdev-udev.md`。
 
 ### Session 020（規劃中）：Standalone 一鍵佈署閉環（CLI + MUI 後台整合）（Slice 4）
 - **目標**：
