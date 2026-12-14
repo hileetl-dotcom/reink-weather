@@ -22,6 +22,7 @@ import WbIncandescentIcon from '@mui/icons-material/WbIncandescent';
 import WifiIcon from '@mui/icons-material/Wifi';
 import {
   Alert,
+  Autocomplete,
   Box,
   Button,
   Card,
@@ -54,6 +55,7 @@ import {
   EINK_CUSTOM_DIMENSION_MAX,
   EINK_CUSTOM_DIMENSION_MIN,
   EINK_DEVICE_PROFILES,
+  SAFE_EINK_SSH_HOST_PATTERN,
   type CreateEinkDeviceRequest,
   type EinkDeviceDriverType,
   type EinkDeviceProfileRef,
@@ -103,17 +105,58 @@ const ORIENTATION_LABEL: Record<EinkOrientation, { label: string; shortLabel: st
   portrait: { label: '直式', shortLabel: '直式' },
 };
 
-function formatHostLabel(host: string): string {
-  if (host === 'kindle-usb') {
-    return 'kindle-usb（USB SSH）';
+interface DeviceSshEndpoint {
+  kind: 'usb' | 'wifi';
+  host: string;
+  label: string;
+}
+
+function getDeviceSshEndpoints(device: EinkDeviceResponse): DeviceSshEndpoint[] {
+  const endpoints: DeviceSshEndpoint[] = [];
+  const seen = new Set<string>();
+  if (device.sshUsbHost) {
+    seen.add(device.sshUsbHost);
+    endpoints.push({ kind: 'usb', host: device.sshUsbHost, label: `USB · ${device.sshUsbHost}` });
   }
-  if (host === 'kindle') {
-    return 'kindle（Wi-Fi SSH）';
+  if (device.sshWifiHost && !seen.has(device.sshWifiHost)) {
+    seen.add(device.sshWifiHost);
+    endpoints.push({
+      kind: 'wifi',
+      host: device.sshWifiHost,
+      label: `Wi-Fi · ${device.sshWifiHost}`,
+    });
   }
-  if (host === 'kobo' || host === 'kobo-clara-2e') {
-    return `${host}（Kobo SSH）`;
+  if (endpoints.length === 0 && device.sshHost) {
+    const kind = device.sshHost.toLowerCase().includes('usb') ? 'usb' : 'wifi';
+    endpoints.push({
+      kind,
+      host: device.sshHost,
+      label: `${kind === 'usb' ? 'USB' : 'Wi-Fi'} · ${device.sshHost}`,
+    });
   }
-  return host;
+  return endpoints;
+}
+
+function formatDeviceSshSummary(device: EinkDeviceResponse): string {
+  const endpoints = getDeviceSshEndpoints(device);
+  if (endpoints.length === 0) {
+    return '被動拉圖';
+  }
+  return endpoints.map((e) => e.host).join(' / ');
+}
+
+function deriveInitialSshInputs(device: EinkDeviceResponse): { wifi: string; usb: string } {
+  const wifi =
+    device.sshWifiHost ??
+    (!device.sshUsbHost && device.sshHost && !device.sshHost.toLowerCase().includes('usb')
+      ? device.sshHost
+      : '');
+  const usb =
+    device.sshUsbHost ??
+    (!device.sshWifiHost && device.sshHost && device.sshHost.toLowerCase().includes('usb')
+      ? device.sshHost
+      : '');
+  return { wifi, usb };
 }
 
 function buildSliderMarks(min: number, max: number): Array<{ value: number; label: string }> {
@@ -151,6 +194,8 @@ export function EinkDevicesView({ onNotify, onDevicesCountChange }: EinkDevicesV
   const [customWidthStr, setCustomWidthStr] = useState('1072');
   const [customHeightStr, setCustomHeightStr] = useState('1448');
   const [selectedHost, setSelectedHost] = useState('kindle-usb');
+  const [sshWifiHostInput, setSshWifiHostInput] = useState('');
+  const [sshUsbHostInput, setSshUsbHostInput] = useState('');
   const [orientation, setOrientation] = useState<EinkOrientation>('landscape-right');
   const [frontlight, setFrontlight] = useState(0);
   const [warmth, setWarmth] = useState<number>(9);
@@ -182,29 +227,25 @@ export function EinkDevicesView({ onNotify, onDevicesCountChange }: EinkDevicesV
     );
   }, [listData, selectedDeviceId]);
 
-  const syncFormFromDevice = useCallback(
-    (device: EinkDeviceResponse, allowedHosts: readonly string[]) => {
-      setDeviceName(device.name);
-      setProfileId(device.deviceProfileId);
-      setCustomWidthStr(String(device.customWidth ?? device.effectiveDimensions.portraitWidth));
-      setCustomHeightStr(String(device.customHeight ?? device.effectiveDimensions.portraitHeight));
-      setSelectedHost(
-        device.sshHost ??
-          (device.driver === 'kobo'
-            ? allowedHosts.find((h) => h.includes('kobo')) ?? allowedHosts[0] ?? 'kobo'
-            : allowedHosts[0] ?? 'kindle-usb'),
-      );
-      setOrientation(device.orientation);
-      setFrontlight(device.frontlight);
-      setWarmth(device.warmth ?? 9);
-      setHoursStr(String(device.hours));
-      setAutoPushEnabled(device.autoPushEnabled);
-      setIntervalStr(String(device.autoPushIntervalMinutes));
-      setPreventSleepOnPush(device.preventSleepOnPush);
-      setValidationError(null);
-    },
-    [],
-  );
+  const syncFormFromDevice = useCallback((device: EinkDeviceResponse) => {
+    setDeviceName(device.name);
+    setProfileId(device.deviceProfileId);
+    setCustomWidthStr(String(device.customWidth ?? device.effectiveDimensions.portraitWidth));
+    setCustomHeightStr(String(device.customHeight ?? device.effectiveDimensions.portraitHeight));
+    const endpoints = getDeviceSshEndpoints(device);
+    const sshInputs = deriveInitialSshInputs(device);
+    setSshWifiHostInput(sshInputs.wifi);
+    setSshUsbHostInput(sshInputs.usb);
+    setSelectedHost(device.sshHost ?? endpoints[0]?.host ?? '');
+    setOrientation(device.orientation);
+    setFrontlight(device.frontlight);
+    setWarmth(device.warmth ?? 9);
+    setHoursStr(String(device.hours));
+    setAutoPushEnabled(device.autoPushEnabled);
+    setIntervalStr(String(device.autoPushIntervalMinutes));
+    setPreventSleepOnPush(device.preventSleepOnPush);
+    setValidationError(null);
+  }, []);
 
   const checkDeviceStatus = useCallback(async (deviceId: string, hostToCheck?: string) => {
     setStatusState({ kind: 'loading' });
@@ -244,7 +285,7 @@ export function EinkDevicesView({ onNotify, onDevicesCountChange }: EinkDevicesV
 
         const target = loaded.items.find((d) => d.id === nextId) ?? loaded.items[0];
         if (target) {
-          syncFormFromDevice(target, loaded.allowedHosts);
+          syncFormFromDevice(target);
           if (options?.checkStatus !== false && target.capabilities.canQueryStatus) {
             if (loaded.controlEnabled) {
               void checkDeviceStatus(target.id, target.sshHost);
@@ -276,7 +317,7 @@ export function EinkDevicesView({ onNotify, onDevicesCountChange }: EinkDevicesV
   const handleSelectDevice = (device: EinkDeviceResponse) => {
     setSelectedDeviceId(device.id);
     if (listData) {
-      syncFormFromDevice(device, listData.allowedHosts);
+      syncFormFromDevice(device);
       if (device.capabilities.canQueryStatus) {
         if (listData.controlEnabled) {
           void checkDeviceStatus(device.id, device.sshHost);
@@ -390,6 +431,10 @@ export function EinkDevicesView({ onNotify, onDevicesCountChange }: EinkDevicesV
     setPreviewError(false);
   }, [previewUrl]);
 
+  const savedSshInputs = selectedDevice
+    ? deriveInitialSshInputs(selectedDevice)
+    : { wifi: '', usb: '' };
+
   const isDirty = selectedDevice
     ? deviceName.trim() !== selectedDevice.name ||
       profileId !== selectedDevice.deviceProfileId ||
@@ -397,7 +442,9 @@ export function EinkDevicesView({ onNotify, onDevicesCountChange }: EinkDevicesV
         (customWidthStr !== String(selectedDevice.customWidth ?? '') ||
           customHeightStr !== String(selectedDevice.customHeight ?? ''))) ||
       (selectedDevice.capabilities.canSshControl &&
-        selectedHost !== (selectedDevice.sshHost ?? '')) ||
+        (selectedHost !== (selectedDevice.sshHost ?? '') ||
+          sshWifiHostInput.trim() !== savedSshInputs.wifi ||
+          sshUsbHostInput.trim() !== savedSshInputs.usb)) ||
       orientation !== selectedDevice.orientation ||
       (selectedDevice.capabilities.canFrontlight && frontlight !== selectedDevice.frontlight) ||
       (selectedDevice.capabilities.canWarmth &&
@@ -478,6 +525,35 @@ export function EinkDevicesView({ onNotify, onDevicesCountChange }: EinkDevicesV
       }
     }
 
+    const trimmedWifi = sshWifiHostInput.trim();
+    const trimmedUsb = sshUsbHostInput.trim();
+    let nextActiveHost = selectedHost;
+    if (selectedDevice.capabilities.canSshControl) {
+      if (!trimmedWifi && !trimmedUsb) {
+        setValidationError('請至少填寫一組 Wi-Fi 或 USB SSH 主機名稱（~/.ssh/config 別名或 IP）');
+        return;
+      }
+      for (const candidate of [trimmedWifi, trimmedUsb].filter(Boolean)) {
+        if (!SAFE_EINK_SSH_HOST_PATTERN.test(candidate)) {
+          setValidationError(
+            `SSH 主機名稱「${candidate}」格式無效：僅允許英數字與 . _ -（純 alias 或 IP）`,
+          );
+          return;
+        }
+        if (listData.hostAllowlistRestricted && !listData.allowedHosts.includes(candidate)) {
+          setValidationError(`SSH 主機「${candidate}」不在白名單（EINK_ALLOWED_HOSTS）中`);
+          return;
+        }
+      }
+      const validEndpoints = [trimmedUsb, trimmedWifi].filter(Boolean);
+      if (!validEndpoints.includes(nextActiveHost)) {
+        nextActiveHost =
+          selectedDevice.driver === 'kindle'
+            ? trimmedUsb || trimmedWifi
+            : trimmedWifi || trimmedUsb;
+      }
+    }
+
     setValidationError(null);
     setActionBusy(true);
     try {
@@ -487,7 +563,13 @@ export function EinkDevicesView({ onNotify, onDevicesCountChange }: EinkDevicesV
         ...(profileId === 'custom'
           ? { customWidth, customHeight }
           : { customWidth: null, customHeight: null }),
-        ...(selectedDevice.capabilities.canSshControl ? { sshHost: selectedHost } : {}),
+        ...(selectedDevice.capabilities.canSshControl
+          ? {
+              sshHost: nextActiveHost,
+              sshWifiHost: trimmedWifi || null,
+              sshUsbHost: trimmedUsb || null,
+            }
+          : {}),
         orientation,
         hours: parsedHours,
         ...(selectedDevice.capabilities.canFrontlight ? { frontlight } : {}),
@@ -500,10 +582,19 @@ export function EinkDevicesView({ onNotify, onDevicesCountChange }: EinkDevicesV
             }
           : {}),
       };
+      const previousHost = selectedDevice.sshHost;
       const updated = await updateEinkDevice(selectedDevice.id, payload);
       replaceDeviceInList(updated);
-      syncFormFromDevice(updated, listData.allowedHosts);
+      syncFormFromDevice(updated);
       setPreviewRevision(Date.now());
+      if (
+        updated.capabilities.canQueryStatus &&
+        listData.controlEnabled &&
+        updated.sshHost &&
+        updated.sshHost !== previousHost
+      ) {
+        void checkDeviceStatus(updated.id, updated.sshHost);
+      }
       onNotify(
         'success',
         `已儲存「${updated.name}」設定（方向：${ORIENTATION_LABEL[updated.orientation].label}）`,
@@ -649,6 +740,10 @@ export function EinkDevicesView({ onNotify, onDevicesCountChange }: EinkDevicesV
   const caps = selectedDevice.capabilities;
   const controlEnabled = listData.controlEnabled;
   const allowedHosts = listData.allowedHosts;
+  const suggestedSshHosts = listData.suggestedSshHosts;
+  const hostAllowlistRestricted = listData.hostAllowlistRestricted;
+  const sshHostOptions = hostAllowlistRestricted ? allowedHosts : suggestedSshHosts;
+  const deviceSshEndpoints = getDeviceSshEndpoints(selectedDevice);
   const liveStatus = statusState.kind === 'connected' ? statusState.data : null;
   const orientationInfo = ORIENTATION_LABEL[orientation];
 
@@ -754,7 +849,8 @@ export function EinkDevicesView({ onNotify, onDevicesCountChange }: EinkDevicesV
                     </Stack>
                     <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.25 }}>
                       {item.effectiveDimensions.portraitWidth}×{item.effectiveDimensions.portraitHeight}
-                      {item.sshHost ? ` · ${item.sshHost}` : ' · 被動拉圖'}
+                      {' · '}
+                      {formatDeviceSshSummary(item)}
                     </Typography>
                   </Paper>
                 );
@@ -779,8 +875,14 @@ export function EinkDevicesView({ onNotify, onDevicesCountChange }: EinkDevicesV
                     目標裝置連線（{selectedDevice.name}）
                   </Typography>
                   <Typography variant="caption" color="text.secondary">
-                    僅允許透過白名單 SSH 主機進行控制（<code>EINK_ALLOWED_HOSTS</code> /{' '}
-                    <code>KINDLE_ALLOWED_HOSTS</code>）
+                    {hostAllowlistRestricted ? (
+                      <>
+                        已啟用白名單限制（<code>EINK_ALLOWED_HOSTS</code> /{' '}
+                        <code>KINDLE_ALLOWED_HOSTS</code>）；可在下方設定區調整此裝置之 Wi-Fi / USB SSH 主機
+                      </>
+                    ) : (
+                      '此裝置專屬之 SSH 連線目標（可在下方設定區自由修改 Wi-Fi / USB SSH 主機名稱）'
+                    )}
                   </Typography>
                 </Box>
 
@@ -789,38 +891,59 @@ export function EinkDevicesView({ onNotify, onDevicesCountChange }: EinkDevicesV
                   spacing={1.5}
                   sx={{ alignItems: { xs: 'stretch', sm: 'center' } }}
                 >
-                  <ToggleButtonGroup
-                    exclusive
-                    size="small"
-                    color="primary"
-                    value={selectedHost}
-                    aria-label="選擇裝置 SSH 連線目標"
-                    onChange={(_, nextHost: string | null) => {
-                      if (!nextHost) {
-                        return;
-                      }
-                      setSelectedHost(nextHost);
-                      if (controlEnabled) {
-                        void checkDeviceStatus(selectedDevice.id, nextHost);
-                      }
-                    }}
-                  >
-                    {allowedHosts.map((host) => (
-                      <ToggleButton key={host} value={host} disabled={actionBusy}>
-                        {host.includes('usb') ? (
-                          <UsbIcon fontSize="small" sx={{ mr: 0.5 }} />
+                  {deviceSshEndpoints.length > 1 ? (
+                    <ToggleButtonGroup
+                      exclusive
+                      size="small"
+                      color="primary"
+                      value={selectedHost}
+                      aria-label="選擇裝置 SSH 連線目標"
+                      onChange={(_, nextHost: string | null) => {
+                        if (!nextHost) {
+                          return;
+                        }
+                        setSelectedHost(nextHost);
+                        if (controlEnabled) {
+                          void checkDeviceStatus(selectedDevice.id, nextHost);
+                        }
+                      }}
+                    >
+                      {deviceSshEndpoints.map((endpoint) => (
+                        <ToggleButton
+                          key={`${endpoint.kind}-${endpoint.host}`}
+                          value={endpoint.host}
+                          disabled={actionBusy}
+                        >
+                          {endpoint.kind === 'usb' ? (
+                            <UsbIcon fontSize="small" sx={{ mr: 0.5 }} />
+                          ) : (
+                            <WifiIcon fontSize="small" sx={{ mr: 0.5 }} />
+                          )}
+                          {endpoint.label}
+                        </ToggleButton>
+                      ))}
+                    </ToggleButtonGroup>
+                  ) : deviceSshEndpoints.length === 1 ? (
+                    <Chip
+                      icon={
+                        deviceSshEndpoints[0]!.kind === 'usb' ? (
+                          <UsbIcon fontSize="small" />
                         ) : (
-                          <WifiIcon fontSize="small" sx={{ mr: 0.5 }} />
-                        )}
-                        {formatHostLabel(host)}
-                      </ToggleButton>
-                    ))}
-                  </ToggleButtonGroup>
+                          <WifiIcon fontSize="small" />
+                        )
+                      }
+                      label={deviceSshEndpoints[0]!.label}
+                      color="primary"
+                      variant="outlined"
+                    />
+                  ) : null}
 
                   <Button
                     variant="outlined"
                     startIcon={<RefreshIcon />}
-                    disabled={actionBusy || statusState.kind === 'loading' || !controlEnabled}
+                    disabled={
+                      actionBusy || statusState.kind === 'loading' || !controlEnabled || !selectedHost
+                    }
                     onClick={() => void checkDeviceStatus(selectedDevice.id, selectedHost)}
                   >
                     重新檢查狀態
@@ -1290,6 +1413,66 @@ export function EinkDevicesView({ onNotify, onDevicesCountChange }: EinkDevicesV
                       </Stack>
                     )}
 
+                    {caps.canSshControl && (
+                      <Stack spacing={1}>
+                        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+                          <Autocomplete
+                            freeSolo={!hostAllowlistRestricted}
+                            options={sshHostOptions}
+                            value={sshWifiHostInput}
+                            inputValue={sshWifiHostInput}
+                            disabled={actionBusy}
+                            fullWidth
+                            onChange={(_, next) =>
+                              setSshWifiHostInput(typeof next === 'string' ? next : '')
+                            }
+                            onInputChange={(_, next) => setSshWifiHostInput(next)}
+                            renderInput={(params) => (
+                              <TextField
+                                {...params}
+                                label="Wi-Fi SSH 主機（選填）"
+                                placeholder={
+                                  selectedDevice.driver === 'kobo'
+                                    ? '例如 kobo 或 192.168.x.x'
+                                    : '例如 kindle'
+                                }
+                                size="small"
+                              />
+                            )}
+                          />
+                          <Autocomplete
+                            freeSolo={!hostAllowlistRestricted}
+                            options={sshHostOptions}
+                            value={sshUsbHostInput}
+                            inputValue={sshUsbHostInput}
+                            disabled={actionBusy}
+                            fullWidth
+                            onChange={(_, next) =>
+                              setSshUsbHostInput(typeof next === 'string' ? next : '')
+                            }
+                            onInputChange={(_, next) => setSshUsbHostInput(next)}
+                            renderInput={(params) => (
+                              <TextField
+                                {...params}
+                                label="USB SSH 主機（選填）"
+                                placeholder={
+                                  selectedDevice.driver === 'kindle'
+                                    ? '例如 kindle-usb'
+                                    : '選填，如 kobo-usb'
+                                }
+                                size="small"
+                              />
+                            )}
+                          />
+                        </Stack>
+                        <Typography variant="caption" color="text.secondary">
+                          {hostAllowlistRestricted
+                            ? '已啟用白名單限制（EINK_ALLOWED_HOSTS）：至少保留一組允許的 SSH 主機。'
+                            : '可填寫 ~/.ssh/config 別名或裝置 IP（純 alias / IP，至少填寫一項）；同時填寫 Wi-Fi 與 USB 時上方會顯示專屬切換鈕。'}
+                        </Typography>
+                      </Stack>
+                    )}
+
                     <Box>
                       <Typography variant="subtitle2" sx={{ mb: 1 }}>
                         螢幕擺放方向（持久化至 SQLite，預覽／推圖／被動拉圖預設共用）
@@ -1413,7 +1596,7 @@ export function EinkDevicesView({ onNotify, onDevicesCountChange }: EinkDevicesV
                         variant="outlined"
                         startIcon={<RestoreIcon />}
                         disabled={actionBusy || !isDirty}
-                        onClick={() => syncFormFromDevice(selectedDevice, allowedHosts)}
+                        onClick={() => syncFormFromDevice(selectedDevice)}
                       >
                         還原未儲存變更
                       </Button>
@@ -1529,7 +1712,7 @@ export function EinkDevicesView({ onNotify, onDevicesCountChange }: EinkDevicesV
         onBusyChange={setActionBusy}
         onDeviceUpdated={(next) => {
           replaceDeviceInList(next);
-          syncFormFromDevice(next, allowedHosts);
+          syncFormFromDevice(next);
         }}
         onRefreshDevices={refreshDevicesOnly}
         onNotify={onNotify}
@@ -1539,6 +1722,8 @@ export function EinkDevicesView({ onNotify, onDevicesCountChange }: EinkDevicesV
       <AddEinkDeviceDialog
         open={addDialogOpen}
         allowedHosts={allowedHosts}
+        suggestedSshHosts={suggestedSshHosts}
+        hostAllowlistRestricted={hostAllowlistRestricted}
         busy={actionBusy}
         onClose={() => setAddDialogOpen(false)}
         onCreate={handleCreateDevice}

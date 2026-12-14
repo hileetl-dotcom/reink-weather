@@ -775,6 +775,7 @@ export const EinkDeviceEffectiveDimensionsSchema = z.object({
 export type EinkDeviceEffectiveDimensions = z.infer<typeof EinkDeviceEffectiveDimensionsSchema>;
 
 const SAFE_DEVICE_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+export const SAFE_EINK_SSH_HOST_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
 /** 多品牌電子紙裝置持久化模型（對應 SQLite eink_devices） */
 export const EinkDeviceSchema = z.object({
@@ -787,6 +788,8 @@ export const EinkDeviceSchema = z.object({
   customWidth: z.number().int().min(EINK_CUSTOM_DIMENSION_MIN).max(EINK_CUSTOM_DIMENSION_MAX).optional(),
   customHeight: z.number().int().min(EINK_CUSTOM_DIMENSION_MIN).max(EINK_CUSTOM_DIMENSION_MAX).optional(),
   sshHost: z.string().trim().min(1).optional(),
+  sshWifiHost: z.string().trim().min(1).optional(),
+  sshUsbHost: z.string().trim().min(1).optional(),
   fbinkBin: z.string().trim().min(1).optional(),
   remoteDir: z.string().trim().min(1).optional(),
   orientation: EinkOrientationSchema.default('landscape-right'),
@@ -831,6 +834,8 @@ export type EinkDeviceResponse = z.infer<typeof EinkDeviceResponseSchema>;
 export const EinkDevicesListResponseSchema = z.object({
   items: z.array(EinkDeviceResponseSchema),
   allowedHosts: z.array(z.string().min(1)),
+  suggestedSshHosts: z.array(z.string().min(1)).default([]),
+  hostAllowlistRestricted: z.boolean().default(false),
   controlEnabled: z.boolean(),
   suggestedServerUrls: z.array(z.string().min(1)).default([]),
   defaultDeviceId: z.string().min(1),
@@ -854,6 +859,8 @@ export const CreateEinkDeviceRequestSchema = z
     customWidth: z.number().int().min(EINK_CUSTOM_DIMENSION_MIN).max(EINK_CUSTOM_DIMENSION_MAX).optional(),
     customHeight: z.number().int().min(EINK_CUSTOM_DIMENSION_MIN).max(EINK_CUSTOM_DIMENSION_MAX).optional(),
     sshHost: z.string().trim().min(1).optional(),
+    sshWifiHost: z.string().trim().min(1).optional(),
+    sshUsbHost: z.string().trim().min(1).optional(),
     fbinkBin: z.string().trim().min(1).optional(),
     remoteDir: z.string().trim().min(1).optional(),
     orientation: EinkOrientationSchema.optional(),
@@ -904,6 +911,8 @@ export const UpdateEinkDeviceRequestSchema = z
       .nullable()
       .optional(),
     sshHost: z.string().trim().min(1).nullable().optional(),
+    sshWifiHost: z.string().trim().min(1).nullable().optional(),
+    sshUsbHost: z.string().trim().min(1).nullable().optional(),
     fbinkBin: z.string().trim().min(1).nullable().optional(),
     remoteDir: z.string().trim().min(1).nullable().optional(),
     orientation: EinkOrientationSchema.optional(),

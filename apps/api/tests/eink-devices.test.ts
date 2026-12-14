@@ -29,8 +29,11 @@ import {
 import {
   buildKoboPullConfigScript,
   buildKoboPullLoopScript,
+  discoverSshConfigHosts,
+  isExplicitHostAllowlistConfigured,
   parseAllowedEinkHosts,
   parseKoboStatusOutput,
+  parseSshConfigHosts,
   type EinkSshExecOptions,
   type EinkSshRunner,
 } from '../src/services/eink/index.js';
@@ -177,7 +180,7 @@ describe('Migration 004_eink_devices and Kobo pull script generation', () => {
         .run();
 
       const applied = runMigrations(rawDb, () => new Date('2026-12-14T19:00:00+08:00'));
-      expect(applied).toEqual([4]);
+      expect(applied).toEqual([4, 5]);
 
       const migrated = rawDb
         .prepare('SELECT * FROM eink_devices WHERE id = ?')
@@ -186,6 +189,8 @@ describe('Migration 004_eink_devices and Kobo pull script generation', () => {
       expect(migrated.driver).toBe('kindle');
       expect(migrated.device_profile_id).toBe('kindle-pw5');
       expect(migrated.ssh_host).toBe('kindle');
+      expect(migrated.ssh_wifi_host).toBe('kindle');
+      expect(migrated.ssh_usb_host).toBeNull();
       expect(migrated.orientation).toBe('portrait');
       expect(migrated.frontlight).toBe(10);
       expect(migrated.hours).toBe(48);
@@ -199,7 +204,12 @@ describe('Migration 004_eink_devices and Kobo pull script generation', () => {
     }
   });
 
-  it('merges EINK_ALLOWED_HOSTS with KINDLE_ALLOWED_HOSTS safely', () => {
+  it('merges EINK_ALLOWED_HOSTS with KINDLE_ALLOWED_HOSTS safely and detects explicit allowlist mode', () => {
+    expect(isExplicitHostAllowlistConfigured(undefined, undefined)).toBe(false);
+    expect(isExplicitHostAllowlistConfigured('*', undefined)).toBe(false);
+    expect(isExplicitHostAllowlistConfigured('kobo', undefined)).toBe(true);
+    expect(isExplicitHostAllowlistConfigured(undefined, 'kindle-usb')).toBe(true);
+
     expect(parseAllowedEinkHosts(undefined, undefined)).toEqual([
       'kindle-usb',
       'kindle',
@@ -211,6 +221,42 @@ describe('Migration 004_eink_devices and Kobo pull script generation', () => {
       'kobo',
       'kindle-usb',
     ]);
+  });
+
+  it('parses ~/.ssh/config Host aliases safely while ignoring wildcards, comments, and unsafe tokens', () => {
+    const sample = `
+      # My e-ink readers
+      Host kindle-usb kindle-wifi # inline comment
+        HostName 192.168.15.244
+        User root
+
+      Host "kobo-desk" 192.168.50.88
+        User root
+
+      Host *.internal !excluded-host ?wild -bad-flag user@host
+        User root
+
+      Host kindle-usb
+        Port 22
+    `;
+    expect(parseSshConfigHosts(sample)).toEqual([
+      'kindle-usb',
+      'kindle-wifi',
+      'kobo-desk',
+      '192.168.50.88',
+    ]);
+
+    const dir = mkdtempSync(join(tmpdir(), 'weather-ssh-cfg-'));
+    tempDirs.push(dir);
+    const cfgPath = join(dir, 'config');
+    writeFileSync(cfgPath, sample, 'utf8');
+    expect(discoverSshConfigHosts(cfgPath)).toEqual([
+      'kindle-usb',
+      'kindle-wifi',
+      'kobo-desk',
+      '192.168.50.88',
+    ]);
+    expect(discoverSshConfigHosts(join(dir, 'nonexistent'))).toEqual([]);
   });
 
   it('generates valid POSIX /bin/sh Kobo pull config & loop scripts (wget, ntx-io, sickel-first, hot restore)', () => {
@@ -573,5 +619,127 @@ describe('Multi-device REST API (/api/eink/devices/*) and per-device /api/render
     expect(delRes.status).toBe(204);
     const missingRender = await app.request('/api/render/eink.png?deviceId=esp32-desk');
     expect(missingRender.status).toBe(404);
+  });
+
+  it('allows custom SSH aliases/IPs, per-device Wi-Fi + USB SSH endpoints, and ~/.ssh/config suggestions when allowlist is unrestricted', async () => {
+    const now = () => new Date('2026-12-14T19:30:00+08:00');
+    const db = createWeatherDatabase({ path: ':memory:', now });
+    openDbs.push(db);
+    db.defaultLocations.create({ location: TAIPEI, isPrimary: true });
+
+    const { runner, calls } = createMockMultiDeviceSshRunner();
+    const prevEinkAllowed = process.env.EINK_ALLOWED_HOSTS;
+    const prevKindleAllowed = process.env.KINDLE_ALLOWED_HOSTS;
+    delete process.env.EINK_ALLOWED_HOSTS;
+    delete process.env.KINDLE_ALLOWED_HOSTS;
+
+    try {
+      const app = createApp({
+        db,
+        providers: [createStaticProvider(createSampleSlots())],
+        now,
+        eink: {
+          sshRunner: runner,
+          enabled: true,
+          discoverSshHosts: () => ['my-kobo-desk', 'kindle-study-usb', 'kindle-study-wifi'],
+          discoverServerUrls: () => ['http://192.168.50.10:3000'],
+          renderPngOptions: { fontFiles: [], loadSystemFonts: false },
+        },
+      });
+
+      // List returns hostAllowlistRestricted=false and discovered ~/.ssh/config suggestions
+      const listRes = await app.request('/api/eink/devices');
+      expect(listRes.status).toBe(200);
+      const list = (await listRes.json()) as EinkDevicesListResponse;
+      expect(list.hostAllowlistRestricted).toBe(false);
+      expect(list.suggestedSshHosts).toContain('my-kobo-desk');
+      expect(list.suggestedSshHosts).toContain('kindle-study-usb');
+
+      // Create Kobo with custom IP/alias not in default hardcoded list
+      const createKoboRes = await app.request('/api/eink/devices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'kobo-custom',
+          name: '書桌 Kobo',
+          driver: 'kobo',
+          sshWifiHost: '192.168.50.88',
+        }),
+      });
+      expect(createKoboRes.status).toBe(201);
+      const kobo = (await createKoboRes.json()) as EinkDeviceResponse;
+      expect(kobo.sshHost).toBe('192.168.50.88');
+      expect(kobo.sshWifiHost).toBe('192.168.50.88');
+      expect(kobo.sshUsbHost).toBeUndefined();
+
+      const koboStatusRes = await app.request('/api/eink/devices/kobo-custom/status');
+      expect(koboStatusRes.status).toBe(200);
+      expect(calls.at(-1)?.host).toBe('192.168.50.88');
+
+      // Create Kindle with BOTH USB and Wi-Fi SSH endpoints
+      const createKindleRes = await app.request('/api/eink/devices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'kindle-study',
+          name: '書房 Kindle',
+          driver: 'kindle',
+          sshUsbHost: 'kindle-study-usb',
+          sshWifiHost: 'kindle-study-wifi',
+        }),
+      });
+      expect(createKindleRes.status).toBe(201);
+      const kindle = (await createKindleRes.json()) as EinkDeviceResponse;
+      expect(kindle.sshUsbHost).toBe('kindle-study-usb');
+      expect(kindle.sshWifiHost).toBe('kindle-study-wifi');
+      expect(kindle.sshHost).toBe('kindle-study-usb');
+
+      // Removing USB endpoint shifts active sshHost to remaining Wi-Fi host
+      const removeUsbRes = await app.request('/api/eink/devices/kindle-study', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sshUsbHost: null }),
+      });
+      expect(removeUsbRes.status).toBe(200);
+      const updatedKindle = (await removeUsbRes.json()) as EinkDeviceResponse;
+      expect(updatedKindle.sshUsbHost).toBeUndefined();
+      expect(updatedKindle.sshWifiHost).toBe('kindle-study-wifi');
+      expect(updatedKindle.sshHost).toBe('kindle-study-wifi');
+
+      // Clearing all SSH endpoints on an SSH device is rejected -> 400
+      const clearAllRes = await app.request('/api/eink/devices/kindle-study', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sshWifiHost: null, sshUsbHost: null }),
+      });
+      expect(clearAllRes.status).toBe(400);
+      expect(((await clearAllRes.json()) as { error: { code: string } }).error.code).toBe(
+        'EINK_INVALID_CONFIG',
+      );
+
+      // Shell injection attempts remain blocked even in unrestricted mode -> 400
+      for (const badHost of ['kobo;whoami', '-oProxyCommand=sh', 'root@192.168.1.5']) {
+        const badRes = await app.request('/api/eink/devices', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: 'Bad Host',
+            driver: 'kobo',
+            sshWifiHost: badHost,
+          }),
+        });
+        expect(badRes.status).toBe(400);
+        expect(((await badRes.json()) as { error: { code: string } }).error.code).toBe(
+          'EINK_HOST_NOT_ALLOWED',
+        );
+      }
+    } finally {
+      if (prevEinkAllowed !== undefined) {
+        process.env.EINK_ALLOWED_HOSTS = prevEinkAllowed;
+      }
+      if (prevKindleAllowed !== undefined) {
+        process.env.KINDLE_ALLOWED_HOSTS = prevKindleAllowed;
+      }
+    }
   });
 });

@@ -29,6 +29,8 @@ interface EinkDeviceRow {
   custom_width: number | null;
   custom_height: number | null;
   ssh_host: string | null;
+  ssh_wifi_host: string | null;
+  ssh_usb_host: string | null;
   fbink_bin: string | null;
   remote_dir: string | null;
   orientation: string;
@@ -128,6 +130,8 @@ function rowToEinkDevice(row: EinkDeviceRow): EinkDevice {
     ...(row.custom_width !== null ? { customWidth: row.custom_width } : {}),
     ...(row.custom_height !== null ? { customHeight: row.custom_height } : {}),
     ...(row.ssh_host !== null ? { sshHost: row.ssh_host } : {}),
+    ...(row.ssh_wifi_host !== null ? { sshWifiHost: row.ssh_wifi_host } : {}),
+    ...(row.ssh_usb_host !== null ? { sshUsbHost: row.ssh_usb_host } : {}),
     ...(row.fbink_bin !== null ? { fbinkBin: row.fbink_bin } : {}),
     ...(row.remote_dir !== null ? { remoteDir: row.remote_dir } : {}),
     orientation: row.orientation,
@@ -173,6 +177,38 @@ function rowToEinkDevice(row: EinkDeviceRow): EinkDevice {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   });
+}
+
+function isLikelyUsbSshHost(host: string): boolean {
+  return host.toLowerCase().includes('usb');
+}
+
+function resolveCreatedSshEndpoints(input: {
+  driver: EinkDeviceDriverType;
+  sshHost?: string;
+  sshWifiHost?: string;
+  sshUsbHost?: string;
+}): { sshHost?: string; sshWifiHost?: string; sshUsbHost?: string } {
+  let sshHost = input.sshHost?.trim() || undefined;
+  let sshWifiHost = input.sshWifiHost?.trim() || undefined;
+  let sshUsbHost = input.sshUsbHost?.trim() || undefined;
+
+  if (sshHost && !sshWifiHost && !sshUsbHost) {
+    if (isLikelyUsbSshHost(sshHost)) {
+      sshUsbHost = sshHost;
+    } else {
+      sshWifiHost = sshHost;
+    }
+  }
+
+  if (!sshHost) {
+    sshHost =
+      input.driver === 'kindle'
+        ? (sshUsbHost ?? sshWifiHost)
+        : (sshWifiHost ?? sshUsbHost);
+  }
+
+  return { sshHost, sshWifiHost, sshUsbHost };
 }
 
 function generateDeviceId(driver: EinkDeviceDriverType): string {
@@ -282,11 +318,15 @@ export class EinkDeviceRepository {
       const timestamp = formatTaipeiIsoTimestamp(this.now());
 
       if (legacy) {
+        const legacyEndpoints = resolveCreatedSshEndpoints({
+          driver: 'kindle',
+          sshHost: legacy.host,
+        });
         this.db
           .prepare(
             `INSERT OR IGNORE INTO eink_devices (
                id, name, driver, device_profile_id,
-               ssh_host, orientation, hours, frontlight, operation_mode,
+               ssh_host, ssh_wifi_host, ssh_usb_host, orientation, hours, frontlight, operation_mode,
                auto_push_enabled, auto_push_interval_minutes, prevent_sleep_on_push,
                last_pushed_at, last_push_error,
                pull_state, pull_server_urls_json, pull_interval_seconds,
@@ -300,7 +340,7 @@ export class EinkDeviceRepository {
                created_at, updated_at
              ) VALUES (
                ?, 'Kindle Paperwhite 5', 'kindle', 'kindle-pw5',
-               ?, ?, ?, ?, ?,
+               ?, ?, ?, ?, ?, ?, ?,
                ?, ?, ?,
                ?, ?,
                ?, ?, ?,
@@ -316,7 +356,9 @@ export class EinkDeviceRepository {
           )
           .run(
             DEFAULT_EINK_KINDLE_DEVICE_ID,
-            legacy.host,
+            legacyEndpoints.sshHost ?? legacy.host,
+            legacyEndpoints.sshWifiHost ?? null,
+            legacyEndpoints.sshUsbHost ?? null,
             legacy.orientation,
             legacy.hours,
             legacy.frontlight,
@@ -353,15 +395,26 @@ export class EinkDeviceRepository {
             legacy.updated_at || timestamp,
           );
       } else {
+        const defaultEndpoints = resolveCreatedSshEndpoints({
+          driver: 'kindle',
+          sshHost: defaults.sshHost ?? 'kindle-usb',
+        });
         this.db
           .prepare(
             `INSERT OR IGNORE INTO eink_devices (
                id, name, driver, device_profile_id,
-               ssh_host, orientation, hours, frontlight, operation_mode,
+               ssh_host, ssh_wifi_host, ssh_usb_host, orientation, hours, frontlight, operation_mode,
                created_at, updated_at
-             ) VALUES (?, 'Kindle Paperwhite 5', 'kindle', 'kindle-pw5', ?, 'landscape-right', 36, 0, 'push', ?, ?)`,
+             ) VALUES (?, 'Kindle Paperwhite 5', 'kindle', 'kindle-pw5', ?, ?, ?, 'landscape-right', 36, 0, 'push', ?, ?)`,
           )
-          .run(DEFAULT_EINK_KINDLE_DEVICE_ID, defaults.sshHost ?? 'kindle-usb', timestamp, timestamp);
+          .run(
+            DEFAULT_EINK_KINDLE_DEVICE_ID,
+            defaultEndpoints.sshHost ?? 'kindle-usb',
+            defaultEndpoints.sshWifiHost ?? null,
+            defaultEndpoints.sshUsbHost ?? null,
+            timestamp,
+            timestamp,
+          );
       }
 
       return this.getById(DEFAULT_EINK_KINDLE_DEVICE_ID)!;
@@ -378,6 +431,15 @@ export class EinkDeviceRepository {
     const operationMode = input.operationMode ?? defaultOperationModeForDriver(input.driver);
     const serverUrls = normalizeServerUrls(input.pullServerUrls ?? []);
 
+    const sshEndpoints = caps.canSshControl
+      ? resolveCreatedSshEndpoints({
+          driver: input.driver,
+          sshHost: input.sshHost,
+          sshWifiHost: input.sshWifiHost,
+          sshUsbHost: input.sshUsbHost,
+        })
+      : {};
+
     const parsed = EinkDeviceSchema.safeParse({
       id,
       name: input.name.trim(),
@@ -389,7 +451,9 @@ export class EinkDeviceRepository {
       ...(deviceProfileId === 'custom' && input.customHeight !== undefined
         ? { customHeight: input.customHeight }
         : {}),
-      ...(caps.canSshControl && input.sshHost?.trim() ? { sshHost: input.sshHost.trim() } : {}),
+      ...(sshEndpoints.sshHost ? { sshHost: sshEndpoints.sshHost } : {}),
+      ...(sshEndpoints.sshWifiHost ? { sshWifiHost: sshEndpoints.sshWifiHost } : {}),
+      ...(sshEndpoints.sshUsbHost ? { sshUsbHost: sshEndpoints.sshUsbHost } : {}),
       ...(caps.canSshControl && input.fbinkBin?.trim() ? { fbinkBin: input.fbinkBin.trim() } : {}),
       ...(caps.canSshControl && input.remoteDir?.trim()
         ? { remoteDir: input.remoteDir.trim() }
@@ -437,14 +501,14 @@ export class EinkDeviceRepository {
         .prepare(
           `INSERT INTO eink_devices (
              id, name, driver, device_profile_id, custom_width, custom_height,
-             ssh_host, fbink_bin, remote_dir, orientation, location_id,
+             ssh_host, ssh_wifi_host, ssh_usb_host, fbink_bin, remote_dir, orientation, location_id,
              hours, frontlight, warmth, operation_mode,
              auto_push_enabled, auto_push_interval_minutes, prevent_sleep_on_push,
              pull_state, pull_server_urls_json, pull_interval_seconds,
              pull_night_sleep_enabled, pull_night_start_hour, pull_night_end_hour,
              pull_show_footer_status, pull_max_failures, pull_stop_on_usb_replug,
              created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           record.id,
@@ -454,6 +518,8 @@ export class EinkDeviceRepository {
           record.customWidth ?? null,
           record.customHeight ?? null,
           record.sshHost ?? null,
+          record.sshWifiHost ?? null,
+          record.sshUsbHost ?? null,
           record.fbinkBin ?? null,
           record.remoteDir ?? null,
           record.orientation,
@@ -504,8 +570,43 @@ export class EinkDeviceRepository {
           : patch.customHeight !== undefined
             ? (patch.customHeight ?? undefined)
             : existing.customHeight;
-      const nextSshHost =
+      let nextSshWifiHost =
+        patch.sshWifiHost !== undefined
+          ? (patch.sshWifiHost?.trim() || undefined)
+          : existing.sshWifiHost;
+      let nextSshUsbHost =
+        patch.sshUsbHost !== undefined
+          ? (patch.sshUsbHost?.trim() || undefined)
+          : existing.sshUsbHost;
+      let nextSshHost =
         patch.sshHost !== undefined ? (patch.sshHost?.trim() || undefined) : existing.sshHost;
+
+      const endpointsExplicitlyPatched =
+        patch.sshWifiHost !== undefined || patch.sshUsbHost !== undefined;
+      if (endpointsExplicitlyPatched) {
+        const candidates = [nextSshWifiHost, nextSshUsbHost].filter(
+          (value): value is string => Boolean(value),
+        );
+        if (candidates.length === 0) {
+          if (patch.sshHost === undefined) {
+            nextSshHost = undefined;
+          }
+        } else if (!nextSshHost || !candidates.includes(nextSshHost)) {
+          nextSshHost =
+            existing.driver === 'kindle'
+              ? (nextSshUsbHost ?? nextSshWifiHost)
+              : (nextSshWifiHost ?? nextSshUsbHost);
+        }
+      } else if (patch.sshHost !== undefined && nextSshHost) {
+        if (nextSshHost !== nextSshUsbHost && nextSshHost !== nextSshWifiHost) {
+          if (isLikelyUsbSshHost(nextSshHost)) {
+            nextSshUsbHost = nextSshHost;
+          } else {
+            nextSshWifiHost = nextSshHost;
+          }
+        }
+      }
+
       const nextFbinkBin =
         patch.fbinkBin !== undefined ? (patch.fbinkBin?.trim() || undefined) : existing.fbinkBin;
       const nextRemoteDir =
@@ -538,6 +639,8 @@ export class EinkDeviceRepository {
         customWidth: nextCustomWidth,
         customHeight: nextCustomHeight,
         sshHost: nextSshHost,
+        sshWifiHost: nextSshWifiHost,
+        sshUsbHost: nextSshUsbHost,
         fbinkBin: nextFbinkBin,
         remoteDir: nextRemoteDir,
         orientation: patch.orientation ?? existing.orientation,
@@ -578,7 +681,7 @@ export class EinkDeviceRepository {
         .prepare(
           `UPDATE eink_devices
            SET name = ?, device_profile_id = ?, custom_width = ?, custom_height = ?,
-               ssh_host = ?, fbink_bin = ?, remote_dir = ?, orientation = ?, location_id = ?,
+               ssh_host = ?, ssh_wifi_host = ?, ssh_usb_host = ?, fbink_bin = ?, remote_dir = ?, orientation = ?, location_id = ?,
                hours = ?, frontlight = ?, warmth = ?, operation_mode = ?,
                auto_push_enabled = ?, auto_push_interval_minutes = ?, prevent_sleep_on_push = ?,
                last_pushed_at = ?, last_push_error = ?,
@@ -594,6 +697,8 @@ export class EinkDeviceRepository {
           next.customWidth ?? null,
           next.customHeight ?? null,
           next.sshHost ?? null,
+          next.sshWifiHost ?? null,
+          next.sshUsbHost ?? null,
           next.fbinkBin ?? null,
           next.remoteDir ?? null,
           next.orientation,

@@ -88,6 +88,7 @@ import {
 import {
   DEFAULT_EINK_ALLOWED_HOSTS,
   EinkControlError,
+  isExplicitHostAllowlistConfigured,
   isSafeRemotePath,
   parseAllowedEinkHosts,
   toKindleControlError,
@@ -99,6 +100,7 @@ import {
 import { GenericPullDriver } from './generic-pull-driver.js';
 import { KindleDriver } from './kindle-driver.js';
 import { KoboDriver } from './kobo-driver.js';
+import { discoverSshConfigHosts } from './ssh-config.js';
 
 export interface EinkDeviceControllerOptions {
   db: WeatherDatabase;
@@ -117,6 +119,8 @@ export interface EinkDeviceControllerOptions {
   ) => RenderedKindlePng;
   logger?: Pick<Console, 'log' | 'warn' | 'error'>;
   discoverServerUrls?: () => string[];
+  /** 可注入 `~/.ssh/config` 主機別名探測函式（供單元測試決定性輸出） */
+  discoverSshHosts?: () => string[];
 }
 
 export class EinkDeviceController {
@@ -125,6 +129,7 @@ export class EinkDeviceController {
   private readonly now: () => Date;
   private readonly sshRunner: EinkSshRunner;
   private readonly allowedHosts: readonly string[];
+  private readonly hostAllowlistRestricted: boolean;
   private readonly enabled: boolean;
   private readonly defaultKindleFbinkBin?: string;
   private readonly defaultKindlePullRemoteDir?: string;
@@ -136,6 +141,7 @@ export class EinkDeviceController {
   ) => RenderedKindlePng;
   private readonly logger: Pick<Console, 'log' | 'warn' | 'error'>;
   private readonly discoverServerUrls: () => string[];
+  private readonly discoverSshHosts: () => string[];
   private readonly drivers: Record<EinkDeviceDriverType, EinkDeviceDriver>;
 
   private schedulerStarted = false;
@@ -153,6 +159,13 @@ export class EinkDeviceController {
         DEFAULT_KINDLE_SSH_TIMEOUT_MS,
       );
     this.sshRunner = options.sshRunner ?? createDefaultKindleSshRunner(this.sshTimeoutMs);
+
+    this.hostAllowlistRestricted =
+      options.allowedHosts !== undefined ||
+      isExplicitHostAllowlistConfigured(
+        process.env.EINK_ALLOWED_HOSTS,
+        process.env.KINDLE_ALLOWED_HOSTS,
+      );
 
     const configuredHosts =
       options.allowedHosts !== undefined
@@ -181,6 +194,7 @@ export class EinkDeviceController {
     this.renderPngImpl = options.renderPng ?? renderKindleWeatherPng;
     this.logger = options.logger ?? console;
     this.discoverServerUrls = options.discoverServerUrls ?? (() => discoverSuggestedServerUrls());
+    this.discoverSshHosts = options.discoverSshHosts ?? (() => discoverSshConfigHosts());
 
     this.drivers = {
       kindle: new KindleDriver(),
@@ -191,6 +205,10 @@ export class EinkDeviceController {
 
   getAllowedHosts(): readonly string[] {
     return this.allowedHosts;
+  }
+
+  isHostAllowlistRestricted(): boolean {
+    return this.hostAllowlistRestricted;
   }
 
   isEnabled(): boolean {
@@ -212,14 +230,48 @@ export class EinkDeviceController {
 
   assertHostAllowed(host: string): string {
     const trimmed = host.trim();
-    if (!trimmed || !isSafeKindleHostToken(trimmed) || !this.allowedHosts.includes(trimmed)) {
+    if (!trimmed || !isSafeKindleHostToken(trimmed)) {
       throw new EinkControlError(
         'EINK_HOST_NOT_ALLOWED',
-        `E-Ink SSH host "${host}" is not in the allowed whitelist (${this.allowedHosts.join(', ')})`,
+        `Invalid E-Ink SSH host "${host}": only letters, digits, ".", "_", "-" are allowed`,
         { host: trimmed || host },
       );
     }
+    if (this.hostAllowlistRestricted && !this.allowedHosts.includes(trimmed)) {
+      throw new EinkControlError(
+        'EINK_HOST_NOT_ALLOWED',
+        `E-Ink SSH host "${host}" is not in the allowed whitelist (${this.allowedHosts.join(', ')})`,
+        { host: trimmed },
+      );
+    }
     return trimmed;
+  }
+
+  private resolveSuggestedSshHosts(devices: readonly EinkDevice[]): string[] {
+    if (this.hostAllowlistRestricted) {
+      return [...this.allowedHosts];
+    }
+
+    const candidates: string[] = [];
+    const seen = new Set<string>();
+    const pushIfValid = (raw: string | undefined): void => {
+      const trimmed = raw?.trim();
+      if (!trimmed || !isSafeKindleHostToken(trimmed) || seen.has(trimmed)) {
+        return;
+      }
+      seen.add(trimmed);
+      candidates.push(trimmed);
+    };
+
+    for (const host of this.discoverSshHosts()) {
+      pushIfValid(host);
+    }
+    for (const device of devices) {
+      pushIfValid(device.sshWifiHost);
+      pushIfValid(device.sshUsbHost);
+      pushIfValid(device.sshHost);
+    }
+    return candidates;
   }
 
   private assertSafePathOverride(label: string, path: string | null | undefined): void {
@@ -310,6 +362,8 @@ export class EinkDeviceController {
     const candidateHost =
       requestedHost?.trim() ||
       device.sshHost?.trim() ||
+      device.sshWifiHost?.trim() ||
+      device.sshUsbHost?.trim() ||
       (device.driver === 'kobo'
         ? this.allowedHosts.find((h) => h.startsWith('kobo')) ?? this.allowedHosts[0]
         : this.allowedHosts[0]);
@@ -403,6 +457,8 @@ export class EinkDeviceController {
     return EinkDevicesListResponseSchema.parse({
       items: devices.map((device) => this.enrichDevice(device)),
       allowedHosts: [...this.allowedHosts],
+      suggestedSshHosts: this.resolveSuggestedSshHosts(devices),
+      hostAllowlistRestricted: this.hostAllowlistRestricted,
       controlEnabled: this.enabled,
       suggestedServerUrls: this.discoverServerUrls(),
       defaultDeviceId,
@@ -422,15 +478,26 @@ export class EinkDeviceController {
 
   createDevice(input: CreateEinkDeviceRequest): EinkDeviceResponse {
     const caps = getEinkDriverCapabilities(input.driver);
-    if (caps.canSshControl && input.sshHost !== undefined) {
-      this.assertHostAllowed(input.sshHost);
+    if (caps.canSshControl) {
+      if (input.sshHost !== undefined) {
+        this.assertHostAllowed(input.sshHost);
+      }
+      if (input.sshWifiHost !== undefined) {
+        this.assertHostAllowed(input.sshWifiHost);
+      }
+      if (input.sshUsbHost !== undefined) {
+        this.assertHostAllowed(input.sshUsbHost);
+      }
     }
     this.assertSafePathOverride('fbinkBin', input.fbinkBin);
     this.assertSafePathOverride('remoteDir', input.remoteDir);
 
+    const hasAnyInputHost = Boolean(
+      input.sshHost?.trim() || input.sshWifiHost?.trim() || input.sshUsbHost?.trim(),
+    );
     const created = this.db.einkDevices.create({
       ...input,
-      ...(caps.canSshControl && !input.sshHost
+      ...(caps.canSshControl && !hasAnyInputHost
         ? {
             sshHost:
               input.driver === 'kobo'
@@ -446,8 +513,41 @@ export class EinkDeviceController {
   updateDevice(deviceId: string, patch: UpdateEinkDeviceRequest): EinkDeviceResponse {
     const existing = this.requireDevice(deviceId);
     const caps = getEinkDriverCapabilities(existing.driver);
-    if (patch.sshHost !== undefined && patch.sshHost !== null && caps.canSshControl) {
-      this.assertHostAllowed(patch.sshHost);
+    if (caps.canSshControl) {
+      if (patch.sshHost !== undefined && patch.sshHost !== null) {
+        this.assertHostAllowed(patch.sshHost);
+      }
+      if (patch.sshWifiHost !== undefined && patch.sshWifiHost !== null) {
+        this.assertHostAllowed(patch.sshWifiHost);
+      }
+      if (patch.sshUsbHost !== undefined && patch.sshUsbHost !== null) {
+        this.assertHostAllowed(patch.sshUsbHost);
+      }
+      if (
+        patch.sshHost !== undefined ||
+        patch.sshWifiHost !== undefined ||
+        patch.sshUsbHost !== undefined
+      ) {
+        const nextWifi =
+          patch.sshWifiHost !== undefined
+            ? patch.sshWifiHost?.trim() || undefined
+            : existing.sshWifiHost;
+        const nextUsb =
+          patch.sshUsbHost !== undefined
+            ? patch.sshUsbHost?.trim() || undefined
+            : existing.sshUsbHost;
+        const nextActive =
+          patch.sshHost !== undefined ? patch.sshHost?.trim() || undefined : existing.sshHost;
+        const endpointsTouched =
+          patch.sshWifiHost !== undefined || patch.sshUsbHost !== undefined;
+        if (endpointsTouched ? !nextWifi && !nextUsb && !patch.sshHost : !nextActive && !nextWifi && !nextUsb) {
+          throw new EinkControlError(
+            'EINK_INVALID_CONFIG',
+            'SSH device must configure at least one Wi-Fi or USB SSH host',
+            { deviceId: existing.id },
+          );
+        }
+      }
     }
     this.assertSafePathOverride('fbinkBin', patch.fbinkBin);
     this.assertSafePathOverride('remoteDir', patch.remoteDir);

@@ -1,5 +1,6 @@
 import {
   Alert,
+  Autocomplete,
   Button,
   Dialog,
   DialogActions,
@@ -19,17 +20,20 @@ import {
   EINK_CUSTOM_DIMENSION_MAX,
   EINK_CUSTOM_DIMENSION_MIN,
   EINK_DEVICE_PROFILES,
+  SAFE_EINK_SSH_HOST_PATTERN,
   getDefaultProfileForDriver,
   type CreateEinkDeviceRequest,
   type EinkDeviceDriverType,
   type EinkDeviceProfileRef,
   type EinkOrientation,
 } from '@weather/shared';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 
 export interface AddEinkDeviceDialogProps {
   open: boolean;
   allowedHosts: readonly string[];
+  suggestedSshHosts: readonly string[];
+  hostAllowlistRestricted: boolean;
   busy: boolean;
   onClose: () => void;
   onCreate: (input: CreateEinkDeviceRequest) => Promise<void>;
@@ -56,9 +60,40 @@ const DRIVER_META: Record<
   },
 };
 
+function pickDefaultSshHosts(
+  driver: EinkDeviceDriverType,
+  candidates: readonly string[],
+): { wifi: string; usb: string } {
+  if (driver === 'kobo') {
+    const wifi =
+      candidates.find(
+        (h) => h.toLowerCase().includes('kobo') && !h.toLowerCase().includes('usb'),
+      ) ?? '';
+    const usb =
+      candidates.find(
+        (h) => h.toLowerCase().includes('kobo') && h.toLowerCase().includes('usb'),
+      ) ?? '';
+    return { wifi, usb };
+  }
+  if (driver === 'kindle') {
+    const usb =
+      candidates.find(
+        (h) => h.toLowerCase().includes('kindle') && h.toLowerCase().includes('usb'),
+      ) ?? '';
+    const wifi =
+      candidates.find(
+        (h) => h.toLowerCase().includes('kindle') && !h.toLowerCase().includes('usb'),
+      ) ?? '';
+    return { wifi, usb };
+  }
+  return { wifi: '', usb: '' };
+}
+
 export function AddEinkDeviceDialog({
   open,
   allowedHosts,
+  suggestedSshHosts,
+  hostAllowlistRestricted,
   busy,
   onClose,
   onCreate,
@@ -70,30 +105,24 @@ export function AddEinkDeviceDialog({
   );
   const [customWidthStr, setCustomWidthStr] = useState('1072');
   const [customHeightStr, setCustomHeightStr] = useState('1448');
-  const [sshHost, setSshHost] = useState('');
+  const [sshWifiHost, setSshWifiHost] = useState('');
+  const [sshUsbHost, setSshUsbHost] = useState('');
   const [orientation, setOrientation] = useState<EinkOrientation>('landscape-right');
   const [error, setError] = useState<string | null>(null);
 
-  const pickDefaultHost = (nextDriver: EinkDeviceDriverType): string => {
-    if (nextDriver === 'kobo') {
-      return allowedHosts.find((h) => h.toLowerCase().includes('kobo')) ?? allowedHosts[0] ?? 'kobo';
-    }
-    if (nextDriver === 'kindle') {
-      return (
-        allowedHosts.find((h) => h.toLowerCase().includes('kindle')) ??
-        allowedHosts[0] ??
-        'kindle-usb'
-      );
-    }
-    return '';
-  };
+  const sshOptions = useMemo(
+    () => (hostAllowlistRestricted ? [...allowedHosts] : [...suggestedSshHosts]),
+    [hostAllowlistRestricted, allowedHosts, suggestedSshHosts],
+  );
 
   useEffect(() => {
     if (open) {
       setDriver('kobo');
       setName(DRIVER_META.kobo.defaultName);
       setProfileId(getDefaultProfileForDriver('kobo'));
-      setSshHost(pickDefaultHost('kobo'));
+      const defaults = pickDefaultSshHosts('kobo', sshOptions);
+      setSshWifiHost(defaults.wifi);
+      setSshUsbHost(defaults.usb);
       setOrientation('landscape-right');
       setError(null);
     }
@@ -104,7 +133,9 @@ export function AddEinkDeviceDialog({
     setDriver(nextDriver);
     setName(DRIVER_META[nextDriver].defaultName);
     setProfileId(getDefaultProfileForDriver(nextDriver));
-    setSshHost(pickDefaultHost(nextDriver));
+    const defaults = pickDefaultSshHosts(nextDriver, sshOptions);
+    setSshWifiHost(defaults.wifi);
+    setSshUsbHost(defaults.usb);
     setError(null);
   };
 
@@ -136,10 +167,30 @@ export function AddEinkDeviceDialog({
       }
     }
 
-    if (driver !== 'generic-pull' && !sshHost.trim()) {
-      setError('請選擇或輸入白名單中的 SSH 主機');
-      return;
+    const trimmedWifi = sshWifiHost.trim();
+    const trimmedUsb = sshUsbHost.trim();
+
+    if (driver !== 'generic-pull') {
+      if (!trimmedWifi && !trimmedUsb) {
+        setError('請至少填寫一組 Wi-Fi 或 USB SSH 主機名稱（~/.ssh/config 別名或 IP）');
+        return;
+      }
+      for (const candidate of [trimmedWifi, trimmedUsb].filter(Boolean)) {
+        if (!SAFE_EINK_SSH_HOST_PATTERN.test(candidate)) {
+          setError(
+            `SSH 主機名稱「${candidate}」格式無效：僅允許英數字與 . _ -（純 alias 或 IP，不可含空白或特殊字元）`,
+          );
+          return;
+        }
+        if (hostAllowlistRestricted && !allowedHosts.includes(candidate)) {
+          setError(`SSH 主機「${candidate}」不在白名單（EINK_ALLOWED_HOSTS）中`);
+          return;
+        }
+      }
     }
+
+    const activeHost =
+      driver === 'kindle' ? trimmedUsb || trimmedWifi : trimmedWifi || trimmedUsb;
 
     setError(null);
     await onCreate({
@@ -147,7 +198,13 @@ export function AddEinkDeviceDialog({
       driver,
       deviceProfileId: profileId,
       ...(profileId === 'custom' ? { customWidth, customHeight } : {}),
-      ...(driver !== 'generic-pull' ? { sshHost: sshHost.trim() } : {}),
+      ...(driver !== 'generic-pull'
+        ? {
+            ...(activeHost ? { sshHost: activeHost } : {}),
+            ...(trimmedWifi ? { sshWifiHost: trimmedWifi } : {}),
+            ...(trimmedUsb ? { sshUsbHost: trimmedUsb } : {}),
+          }
+        : {}),
       orientation,
     });
   };
@@ -234,22 +291,51 @@ export function AddEinkDeviceDialog({
             )}
 
             {driver !== 'generic-pull' && (
-              <FormControl size="small" fullWidth>
-                <InputLabel id="add-device-ssh-host-label">SSH 主機（白名單）</InputLabel>
-                <Select
-                  labelId="add-device-ssh-host-label"
-                  label="SSH 主機（白名單）"
-                  value={allowedHosts.includes(sshHost) ? sshHost : ''}
-                  disabled={busy}
-                  onChange={(e) => setSshHost(String(e.target.value))}
-                >
-                  {allowedHosts.map((host) => (
-                    <MenuItem key={host} value={host}>
-                      {host}
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
+              <Stack spacing={1.25}>
+                <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
+                  <Autocomplete
+                    freeSolo={!hostAllowlistRestricted}
+                    options={sshOptions}
+                    value={sshWifiHost}
+                    inputValue={sshWifiHost}
+                    disabled={busy}
+                    fullWidth
+                    onChange={(_, next) => setSshWifiHost(typeof next === 'string' ? next : '')}
+                    onInputChange={(_, next) => setSshWifiHost(next)}
+                    renderInput={(params) => (
+                      <TextField
+                        {...params}
+                        label={driver === 'kobo' ? 'Wi-Fi SSH 主機' : 'Wi-Fi SSH 主機（選填）'}
+                        placeholder={driver === 'kobo' ? '例如 kobo 或 192.168.x.x' : '例如 kindle'}
+                        size="small"
+                      />
+                    )}
+                  />
+                  <Autocomplete
+                    freeSolo={!hostAllowlistRestricted}
+                    options={sshOptions}
+                    value={sshUsbHost}
+                    inputValue={sshUsbHost}
+                    disabled={busy}
+                    fullWidth
+                    onChange={(_, next) => setSshUsbHost(typeof next === 'string' ? next : '')}
+                    onInputChange={(_, next) => setSshUsbHost(next)}
+                    renderInput={(params) => (
+                      <TextField
+                        {...params}
+                        label="USB SSH 主機（選填）"
+                        placeholder={driver === 'kindle' ? '例如 kindle-usb' : '選填，如 kobo-usb'}
+                        size="small"
+                      />
+                    )}
+                  />
+                </Stack>
+                <Typography variant="caption" color="text.secondary">
+                  {hostAllowlistRestricted
+                    ? '已啟用白名單限制（EINK_ALLOWED_HOSTS）：請從允許清單選取，USB 與 Wi-Fi 至少填寫一項。'
+                    : '可直接輸入 ~/.ssh/config 別名或裝置 IP（下拉會自動帶出 ~/.ssh/config 建議）；USB 與 Wi-Fi 至少填寫一項，兩者皆填時可於面板一鍵切換。'}
+                </Typography>
+              </Stack>
             )}
 
             <FormControl size="small" fullWidth>

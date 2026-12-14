@@ -172,6 +172,8 @@ export interface CreateEinkDeviceInput {
   customWidth?: number;
   customHeight?: number;
   sshHost?: string;
+  sshWifiHost?: string;
+  sshUsbHost?: string;
   fbinkBin?: string;
   remoteDir?: string;
   orientation?: EinkOrientation;
@@ -199,6 +201,8 @@ export interface UpdateEinkDeviceInput {
   customWidth?: number | null;
   customHeight?: number | null;
   sshHost?: string | null;
+  sshWifiHost?: string | null;
+  sshUsbHost?: string | null;
   fbinkBin?: string | null;
   remoteDir?: string | null;
   orientation?: EinkOrientation;

@@ -238,6 +238,24 @@ export const DATABASE_MIGRATIONS: readonly DatabaseMigration[] = [
       WHERE id = 1;
     `,
   },
+  {
+    version: 5,
+    name: '005_eink_device_ssh_endpoints',
+    sql: `
+      ALTER TABLE eink_devices ADD COLUMN ssh_wifi_host TEXT;
+      ALTER TABLE eink_devices ADD COLUMN ssh_usb_host TEXT;
+
+      UPDATE eink_devices
+      SET ssh_usb_host = ssh_host
+      WHERE ssh_host IS NOT NULL
+        AND lower(ssh_host) LIKE '%usb%';
+
+      UPDATE eink_devices
+      SET ssh_wifi_host = ssh_host
+      WHERE ssh_host IS NOT NULL
+        AND lower(ssh_host) NOT LIKE '%usb%';
+    `,
+  },
 ];
 
 /**

@@ -78,6 +78,7 @@ export {
   NormalizedForecastSlotSchema,
   ProviderConfigSchema,
   ProviderConfigsListResponseSchema,
+  SAFE_EINK_SSH_HOST_PATTERN,
   SUMMARY_FOCUS_DAYS,
   SUMMARY_MODES,
   ScheduleEventSchema,

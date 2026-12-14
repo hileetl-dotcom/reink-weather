@@ -2,6 +2,7 @@ export {
   DEFAULT_EINK_ALLOWED_HOSTS,
   EinkControlError,
   SAFE_BIN_PATH_PATTERN,
+  isExplicitHostAllowlistConfigured,
   isSafeRemotePath,
   parseAllowedEinkHosts,
   parseKeyValueLines,
@@ -34,3 +35,4 @@ export {
   buildKoboPullLoopScript,
   type KoboPullScriptConfig,
 } from './kobo-pull-script.js';
+export { discoverSshConfigHosts, parseSshConfigHosts } from './ssh-config.js';

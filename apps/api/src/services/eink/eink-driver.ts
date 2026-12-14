@@ -58,14 +58,32 @@ export class EinkControlError extends Error {
 }
 
 /**
+ * 判斷環境變數是否顯式啟用嚴格 SSH 主機白名單限制。
+ * - 未設定 `EINK_ALLOWED_HOSTS` 與 `KINDLE_ALLOWED_HOSTS` 時回傳 `false`（允許任意通過安全字元檢查的 SSH 主機別名或 IP）。
+ * - 若 `EINK_ALLOWED_HOSTS` 顯式設為 `*`，視為明確不限制（回傳 `false`）。
+ */
+export function isExplicitHostAllowlistConfigured(
+  einkRaw: string | undefined,
+  kindleRaw?: string | undefined,
+): boolean {
+  const trimmedEink = einkRaw?.trim();
+  if (trimmedEink === '*') {
+    return false;
+  }
+  const trimmedKindle = kindleRaw?.trim();
+  return Boolean(trimmedEink || trimmedKindle);
+}
+
+/**
  * 合併 `EINK_ALLOWED_HOSTS` 與既有 `KINDLE_ALLOWED_HOSTS`（100% 向後相容）。
- * 兩者皆未設定時回傳內建白名單（`kindle-usb`, `kindle`, `kobo`, `kobo-clara-2e`）。
+ * 兩者皆未設定（或設為 `*`）時回傳內建預設清單（`kindle-usb`, `kindle`, `kobo`, `kobo-clara2e`, `kobo-clara-2e`）。
  */
 export function parseAllowedEinkHosts(
   einkRaw: string | undefined,
   kindleRaw?: string | undefined,
 ): string[] {
-  const combined = [einkRaw, kindleRaw]
+  const normalizedEink = einkRaw?.trim() === '*' ? undefined : einkRaw;
+  const combined = [normalizedEink, kindleRaw]
     .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
     .join(',');
 

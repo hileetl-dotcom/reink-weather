@@ -107,6 +107,8 @@ function createMockBackend() {
       driver: 'kindle',
       deviceProfileId: 'kindle-pw5',
       sshHost: 'kindle-usb',
+      sshUsbHost: 'kindle-usb',
+      sshWifiHost: 'kindle',
       orientation: 'landscape-right',
       hours: 36,
       frontlight: 0,
@@ -306,6 +308,8 @@ function createMockBackend() {
       return jsonResponse({
         items: einkDevices,
         allowedHosts: ['kindle-usb', 'kindle', 'kobo'],
+        suggestedSshHosts: ['kindle-usb', 'kindle', 'kobo-clara2e'],
+        hostAllowlistRestricted: false,
         controlEnabled: true,
         suggestedServerUrls: ['http://192.168.50.10:3000'],
         defaultDeviceId: einkDevices[0]?.id ?? 'kindle-default',
@@ -322,6 +326,10 @@ function createMockBackend() {
           : `${driver}-${einkDevices.length + 1}`;
       const customWidth = typeof body?.customWidth === 'number' ? body.customWidth : undefined;
       const customHeight = typeof body?.customHeight === 'number' ? body.customHeight : undefined;
+      const createdWifi = typeof body?.sshWifiHost === 'string' ? body.sshWifiHost : undefined;
+      const createdUsb = typeof body?.sshUsbHost === 'string' ? body.sshUsbHost : undefined;
+      const createdActive =
+        typeof body?.sshHost === 'string' ? body.sshHost : (createdWifi ?? createdUsb);
       const created: EinkDeviceResponse = {
         id: newId,
         name: String(body?.name ?? 'New Device'),
@@ -329,7 +337,9 @@ function createMockBackend() {
         deviceProfileId: profileId,
         ...(customWidth !== undefined ? { customWidth } : {}),
         ...(customHeight !== undefined ? { customHeight } : {}),
-        ...(typeof body?.sshHost === 'string' ? { sshHost: body.sshHost } : {}),
+        ...(createdActive ? { sshHost: createdActive } : {}),
+        ...(createdWifi ? { sshWifiHost: createdWifi } : {}),
+        ...(createdUsb ? { sshUsbHost: createdUsb } : {}),
         orientation:
           (body?.orientation as 'landscape-right' | 'landscape-left' | 'portrait') ??
           'landscape-right',
@@ -377,10 +387,24 @@ function createMockBackend() {
       }
 
       if (subPath === '' && method === 'PATCH') {
+        const nextWifi =
+          body?.sshWifiHost === null
+            ? undefined
+            : typeof body?.sshWifiHost === 'string'
+              ? body.sshWifiHost
+              : target.sshWifiHost;
+        const nextUsb =
+          body?.sshUsbHost === null
+            ? undefined
+            : typeof body?.sshUsbHost === 'string'
+              ? body.sshUsbHost
+              : target.sshUsbHost;
         const updated: EinkDeviceResponse = {
           ...target,
           ...(typeof body?.name === 'string' ? { name: body.name } : {}),
           ...(typeof body?.sshHost === 'string' ? { sshHost: body.sshHost } : {}),
+          sshWifiHost: nextWifi,
+          sshUsbHost: nextUsb,
           ...(typeof body?.orientation === 'string'
             ? { orientation: body.orientation as 'landscape-right' | 'landscape-left' | 'portrait' }
             : {}),
@@ -852,10 +876,13 @@ describe('@weather/web - MUI Admin App', () => {
     const nav = screen.getByRole('navigation', { name: '後台導覽選單' });
     fireEvent.click(within(nav).getAllByText('電子紙裝置')[0]!);
 
-    // Default Kindle device status loaded
+    // Default Kindle device status loaded with per-device USB + Wi-Fi SSH switcher
     expect(await screen.findByText('已連線')).toBeInTheDocument();
     expect(screen.getByText('89%')).toBeInTheDocument();
     expect(screen.getByText('正常閱讀模式')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /USB · kindle-usb/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Wi-Fi · kindle/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /kobo/i })).not.toBeInTheDocument();
 
     // Preview defaults to landscape-right for kindle-default
     const previewImg = screen.getByRole('img', { name: /Kindle Paperwhite 5 電子紙畫面預覽/ });
@@ -914,14 +941,27 @@ describe('@weather/web - MUI Admin App', () => {
     fireEvent.click(screen.getByRole('button', { name: '預約下次喚醒停止' }));
     expect(await screen.findByText('等待下次喚醒停止')).toBeInTheDocument();
 
-    // Add a Kobo Clara 2E device -> dynamic capabilities show 0-100 frontlight, ComfortLight warmth, and 6s hot restore
+    // Add a Kobo Clara 2E device with a custom user-typed SSH alias -> shows ONLY that device's SSH target
     fireEvent.click(screen.getByRole('button', { name: '新增裝置' }));
     const addDialog = await screen.findByRole('dialog');
+    const wifiHostInput = within(addDialog).getByLabelText('Wi-Fi SSH 主機');
+    fireEvent.change(wifiHostInput, { target: { value: 'kobo-desk' } });
     fireEvent.click(within(addDialog).getByRole('button', { name: '建立裝置' }));
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
 
+    expect(
+      requests.some(
+        (req) =>
+          req.method === 'POST' &&
+          req.url === '/api/eink/devices' &&
+          (req.body as { sshWifiHost?: string; sshHost?: string })?.sshWifiHost === 'kobo-desk' &&
+          (req.body as { sshWifiHost?: string; sshHost?: string })?.sshHost === 'kobo-desk',
+      ),
+    ).toBe(true);
+    expect(await screen.findByText('Wi-Fi · kobo-desk')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /USB · kindle-usb/ })).not.toBeInTheDocument();
     expect(await screen.findByText('前光亮度（0–100）')).toBeInTheDocument();
     expect(screen.getByText(/ComfortLight 色溫/)).toBeInTheDocument();
     expect(await screen.findByRole('button', { name: '恢復正常閱讀（熱恢復 ~6s）' })).toBeInTheDocument();
