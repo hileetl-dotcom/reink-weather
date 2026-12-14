@@ -1,6 +1,6 @@
 # 階段里程碑與多 Session 分工規劃
 
-> 狀態：`v1.8`  
+> 狀態：`v1.9`  
 > 最後更新：2026-12-14
 
 ---
@@ -136,12 +136,14 @@
     - 完整實作 `config.json` 契約與金鑰遮蔽、Open-Meteo（免 Key、WMO 代碼、逐時轉 3 小時聚合與毛毛雨雜訊濾除）、CWA（`F-D0047` 3 天逐 3 小時鄉鎮與 `F-C0032-001` 36 小時縣市、`Authorization` Header）、ADR-010 融合引擎、智慧主摘要聚焦、夜間長休眠間隔計算，以及 `--check-config` / `--dry-run` / `--json` CLI。
   - 驗證：全倉 TS 測試 **175/175**、型別檢查與建置全過；Rust 測試 **9/9**（含 8 組 TS/Rust 共用 ADR-010 檢核與 3 份共享 Provider Fixture）全過；完成實網 Open-Meteo 零 Key 與 CWA (`F-D0047-061`) + Open-Meteo 雙來源 `--dry-run` 驗證，並詳記於 `docs/handoff/SESSION-017-standalone-adr012-and-rust-core.md`。
 
-### Session 018（規劃中）：Standalone 本機 SVG→PNG 渲染、開源繁體字型子集與 Kobo 實機單發刷屏（Slice 2）
-- **目標**：
-  - 產出精簡開源繁體字型子集（約 1–2 MB，搭配外部 `fontPaths` 設定，亦支援側載自訂字型）。
-  - 於 Rust 實作 SVG 模板＋`resvg` 本機高對比灰階 PNG 渲染（對齊 `apps/api/src/render/kindle-svg.ts` 排版，並繪製 30 秒冷開機緩衝畫面）。
-  - 串接 `FBInk` 刷屏與單發更新模式（`--once`）。
-- **完成條件**：本機預覽 PNG 視覺驗收通過，且於 Clara 2E 實機單發 `--once` 成功抓預報、本機算圖並 1:1 刷屏，確認耗時與記憶體達標。
+### Session 018（已完成）：Standalone 本機 SVG→PNG 渲染、開源繁體字型子集與 Kobo 實機單發刷屏（Slice 2）
+- **產出**：
+  - **開源繁體中文字型子集（SIL OFL 1.1）**：建立可重現子集產生腳本 `devices/eink-standalone/scripts/build-font-subset.py`，自 Google Noto Sans CJK TC 抽出 5,553 字元（ASCII + 氣象/電子紙標點符號 + Big5 第一字面 5,401 常用繁體字 + 台灣 22 縣市與 368 鄉鎮全部字元 + 預報與緩衝頁字元），產出 `NotoSansCJKtc-Subset-Medium.otf`（1.34 MB，weight 500）與 `NotoSansCJKtc-Subset-Bold.otf`（1.35 MB，weight 700），置於 `devices/eink-standalone/assets/fonts/` 並附 `OFL-1.1.txt` 與 `README.md`；支援透過 `config.json` `device.fontPaths` 外部載入並自動偵測自訂側載字型家族名稱。
+  - **純 Rust `resvg` 本機渲染管線**：於 `devices/eink-standalone` 加入 `resvg 0.45`（`default-features = false, features = ["text"]`，零 C 相依、無 `fontconfig`/`memmap2`）與 `src/render/`（`icons.rs`、`weather_svg.rs`、`boot_guard_svg.rs`、`mod.rs`）：
+    - 天氣儀表板完整對齊 `apps/api/src/render/kindle-svg.ts`（`1648×1236` 橫式與 `1236×1648` 直式標準畫布、等比置中縮放、`landscape-right`/`landscape-left`/`portrait` 旋轉與 `--preview`、深夜 00:00–06:00 合併、智慧主摘要聚焦、分歧警告 `⚠ 分歧`、中文行首避頭尾防孤立 `%`、頁尾 Standalone 模式／電量／下次喚醒時間）。
+    - 30 秒冷開機安全緩衝頁（`boot_guard_svg.rs`）：含每 5 秒步進倒數卡片與進度條、「長按 3 秒退出並還原」與「立即進入天氣模式」雙大面積抗誤觸按鈕、長按進度回饋、`.kobo/reink-restore` 逃生門提示，並匯出精確物理 Framebuffer 座標碰撞箱 `compute_boot_guard_hitboxes` 供 Slice 3 `evdev` 觸控直接複用。
+  - **FBInk 串接與單發刷屏 CLI**：新增 `src/fbink.rs`（讀取 Kobo `/sys/class/power_supply/battery` 電量與充電狀態、選填前光/色溫、`FBInk` 全刷/局刷呼叫、讀取 Linux `/proc/self/status` `VmHWM` 峰值記憶體），擴充 CLI 支援 `--once`、`--render-weather`、`--render-boot-guard`、`--from-forecast`、`--preview`、`--orientation`、`--font`、`--no-fbink`、`--save-svg`。
+  - **驗證與實機量測**：全倉 TS 測試 **175/175**、型別檢查與建置通過；Rust 測試 **14/14** 通過（含渲染與碰撞箱整合測試）；macOS 零 Docker 交叉編譯產出 **`3.0 MB`** 靜態 ARMv7 執行檔（stripped）；完成本機 PNG 視覺檢視與實體 **Kobo Clara 2E（FW 4.38.23852）** 零 Key（Open-Meteo）與雙來源（CWA `F-D0047-061` + Open-Meteo）實機 `--once` 刷屏驗證（字型載入 **8–11 ms**、本機 `1072×1448` 算圖 **0.95–0.96 s**、`FBInk` 全刷 **0.15 s**、總耗時 **2.4–2.5 s**、峰值記憶體 **19.4–19.5 MiB**），詳見 `docs/handoff/SESSION-018-standalone-local-render-and-kobo-once.md`。
 
 ### Session 019（規劃中）：Standalone 完整裝置生命週期（RTC 循環、30 秒長按緩衝、`udev` 自啟與逃生門）（Slice 3）
 - **目標**：

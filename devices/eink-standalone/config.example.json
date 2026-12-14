@@ -8,7 +8,8 @@
     "fbinkBin": "/usr/bin/fbink",
     "ntxIoBin": "/usr/local/reink-weather/bin/ntx-io",
     "fontPaths": [
-      "/usr/local/reink-weather/fonts/NotoSansTC-Subset.ttf"
+      "/usr/local/reink-weather/fonts/NotoSansCJKtc-Subset-Medium.otf",
+      "/usr/local/reink-weather/fonts/NotoSansCJKtc-Subset-Bold.otf"
     ],
     "frontlightLevel": null,
     "warmthLevel": null

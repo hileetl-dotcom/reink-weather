@@ -7,6 +7,7 @@ description = "Serverless standalone weather agent for Kobo/Kindle e-ink devices
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+resvg = { version = "0.45", default-features = false, features = ["text"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 rustls-rustcrypto = "0.0.2-alpha"
 serde = { version = "1", features = ["derive"] }

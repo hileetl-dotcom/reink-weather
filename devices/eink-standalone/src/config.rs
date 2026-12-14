@@ -375,7 +375,10 @@ fn default_ntx_io_bin() -> String {
     "/usr/local/reink-weather/bin/ntx-io".to_string()
 }
 fn default_font_paths() -> Vec<String> {
-    vec!["/usr/local/reink-weather/fonts/NotoSansTC-Subset.ttf".to_string()]
+    vec![
+        "/usr/local/reink-weather/fonts/NotoSansCJKtc-Subset-Medium.otf".to_string(),
+        "/usr/local/reink-weather/fonts/NotoSansCJKtc-Subset-Bold.otf".to_string(),
+    ]
 }
 fn default_country_code() -> String {
     "TW".to_string()
