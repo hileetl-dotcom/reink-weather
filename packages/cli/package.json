@@ -1,0 +1,55 @@
+{
+  "name": "reink-weather",
+  "version": "0.2.0",
+  "description": "Give retired e-readers (Kindle, Kobo, and more) a second life as a schedule-aware weather dashboard — server, MUI admin UI, and zero-Rust Standalone deployer",
+  "license": "MIT",
+  "type": "module",
+  "author": "thomson1973",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/thomson1973/reink-weather.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://github.com/thomson1973/reink-weather#readme",
+  "bugs": {
+    "url": "https://github.com/thomson1973/reink-weather/issues"
+  },
+  "keywords": [
+    "weather",
+    "e-ink",
+    "eink",
+    "kindle",
+    "kobo",
+    "dashboard",
+    "cwa",
+    "open-meteo",
+    "cli",
+    "standalone"
+  ],
+  "bin": {
+    "reink-weather": "./bin/reink-weather.js"
+  },
+  "files": [
+    "bin/",
+    "dist/",
+    "assets/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:release": "node scripts/build.mjs --require-standalone-binary",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "clean": "rm -rf dist assets README.md LICENSE *.tgz"
+  },
+  "dependencies": {
+    "@resvg/resvg-js": "^2.6.2"
+  }
+}

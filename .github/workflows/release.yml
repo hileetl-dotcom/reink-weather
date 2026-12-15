@@ -1,0 +1,138 @@
+name: Release npm & Standalone Binary
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run only (build & verify tarball without publishing)'
+        required: false
+        type: boolean
+        default: true
+      npm_tag:
+        description: 'npm dist-tag (e.g. latest or next)'
+        required: false
+        type: string
+        default: 'latest'
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    name: Build, Verify & Publish reink-weather
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: 'https://registry.npmjs.org'
+          cache: pnpm
+
+      - name: Setup Rust toolchain (ARMv7 musl)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: armv7-unknown-linux-musleabihf
+
+      - name: Cache Cargo registry & target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            devices/eink-standalone/target/
+          key: rust-release-${{ runner.os }}-${{ hashFiles('devices/eink-standalone/Cargo.lock') }}
+          restore-keys: |
+            rust-release-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify package version matches git tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION="$(node -p "require('./packages/cli/package.json').version")"
+          echo "Tag version: ${TAG_VERSION}, package version: ${PKG_VERSION}"
+          if [ "${TAG_VERSION}" != "${PKG_VERSION}" ]; then
+            echo "::error::Tag v${TAG_VERSION} does not match packages/cli/package.json version ${PKG_VERSION}"
+            exit 1
+          fi
+
+      - name: Run Rust unit & parity tests
+        working-directory: devices/eink-standalone
+        run: cargo test
+
+      - name: Cross-compile ARMv7 static Standalone binary
+        working-directory: devices/eink-standalone
+        run: cargo build --release --target armv7-unknown-linux-musleabihf
+
+      - name: Typecheck workspace
+        run: pnpm typecheck
+
+      - name: Build workspace & CLI release package
+        run: pnpm build:cli
+
+      - name: Run Vitest suite
+        run: pnpm test
+
+      - name: Inspect & smoke-test packed npm tarball
+        run: |
+          npm pack --dry-run ./packages/cli
+          mkdir -p /tmp/reink-release-smoke/app /tmp/reink-release-smoke/data
+          TARBALL="$(npm pack --pack-destination /tmp/reink-release-smoke ./packages/cli | tail -n 1)"
+          npm install --prefix /tmp/reink-release-smoke/app "/tmp/reink-release-smoke/${TARBALL}"
+          /tmp/reink-release-smoke/app/node_modules/.bin/reink-weather --version
+          /tmp/reink-release-smoke/app/node_modules/.bin/reink-weather standalone --help > /dev/null
+
+      - name: Determine npm dist-tag
+        id: dist_tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tag=${{ inputs.npm_tag }}" >> "$GITHUB_OUTPUT"
+          elif echo "${GITHUB_REF_NAME}" | grep -q '-'; then
+            echo "tag=next" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=latest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish to npm
+        if: github.event_name == 'push' || inputs.dry_run == false
+        working-directory: packages/cli
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          npm publish --provenance --access public --tag "${{ steps.dist_tag.outputs.tag }}"
+
+      - name: Prepare Standalone release artifacts
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          mkdir -p release-artifacts
+          cp devices/eink-standalone/target/armv7-unknown-linux-musleabihf/release/reink-standalone \
+            release-artifacts/reink-standalone-armv7-musleabihf
+          (cd release-artifacts && sha256sum reink-standalone-armv7-musleabihf > reink-standalone-armv7-musleabihf.sha256)
+          ls -lh release-artifacts
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            release-artifacts/reink-standalone-armv7-musleabihf
+            release-artifacts/reink-standalone-armv7-musleabihf.sha256

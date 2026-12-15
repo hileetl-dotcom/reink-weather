@@ -1,6 +1,6 @@
 # 階段里程碑與多 Session 分工規劃
 
-> 狀態：`v1.16`  
+> 狀態：`v1.17`  
 > 最後更新：2026-12-15
 
 ---
@@ -207,13 +207,20 @@
     - `EinkStandalonePanel.tsx` 新增「同步地點與行程（Schedule Sync · ADR-013）」操作區（上次同步狀態、7/14/30 天切換、一鍵同步按鈕、跳過行程 Warning Alert、USB 喚醒操作提示）。
   - **驗證與 Kindle 實機驗收**：全倉 `pnpm typecheck`、`pnpm build`、TS 測試 **199/199**（`shared` 14 + `core` 90 + `api` 78 + `web` 17）、Rust `cargo test --offline` **42/42** 與 ARMv7 靜態交叉編譯（`3.2 MB`，零警告）全數通過；實體 **Kindle Paperwhite 5** 完成全閉環實測（啟動 Standalone → 拔除 USB 進純電池休眠 → MUI 後台修改預設地點並新增今日行程 → 插回 USB 喚醒 → 一鍵同步 `schedule.json` + `SIGHUP` → 裝置即時熱重載正常顯示更新後地區與今日行程），詳見 `docs/handoff/SESSION-024-standalone-schedule-sync-impl.md`。
 
-### Session 025+（發佈分發、遠端行程同步選配與擴充）
-- **Standalone 遠端 HTTPS 行程同步（方案 B，選配）**：延續 ADR-013 `ScheduleSyncSnapshot`（`schedule.json`）契約，擴充 `sync.scheduleUrl` + `ETag`/`If-Modified-Since` 304 條件拉取與短逾時回退（詳見 `docs/04-standalone-schedule-sync-spec.md` §8），服務無 24/7 常駐伺服器但需跨網路免插線更新之出差情境。
-- **零 clone 分發與一鍵執行（`npx` / npm 套件 + GitHub Releases）**：
-  - 封裝單一公開 npm 套件 `reink-weather`（支援 `npx reink-weather` 與 `npm install -g reink-weather`）：以 `esbuild`／`tsup` 將 `apps/api` + `packages/core` + `packages/shared` 打包為單一 ESM bundle（`@resvg/resvg-js` 維持外部依賴）並隨附 `apps/web/dist` 靜態檔。
-  - 整合統一 CLI 入口（`reink-weather start`、`reink-weather kindle <cmd>`、`reink-weather standalone <cmd>`），調整 `WEB_DIST_DIR` 依套件安裝路徑解析，並讓 CLI 模式預設將 SQLite 存於持久化使用者目錄（如 `~/.reink-weather/weather.sqlite` 或 `--data-dir`）避免 `npx` 快取清理遺失資料。
-  - 透過 GitHub Actions 自動交叉編譯預建置之 Kobo ARMv7 `reink-standalone` 靜態執行檔並與繁體字型子集、`udev` 範本一併透過 npm 或 GitHub Releases（含 SHA256 校驗自動下載快取）發佈，讓終端使用者免安裝 Rust 與免 `git clone` 即可佈署 Kobo Standalone。
-- **Docker 映像與 Compose 部署**：
-  - 提供官方 Docker Image（`ghcr.io`）與 `docker-compose.yml`（內建 Node 24、SQLite Volume 掛載與 `fonts-noto-cjk` 中文字型），降低 NAS／樹莓派 24/7 常駐部署門檻。
-- **選擇性功能擴充與清理**：
-  - 6 吋機選配大字模式、Google Calendar 整合（維持低優先 opt-in）、清理舊版 `KindleDisplayView.tsx`。
+### Session 025（已完成）：`npx reink-weather` 單一套件封裝、統一 CLI 與 GitHub Actions 自動發版
+- **產出**：
+  - **可重用伺服器入口與中文字型回退（`apps/api`）**：抽出 `apps/api/src/server.ts`（`startApiServer`、`loadEnvFilesIfPresent`、`parseCorsOrigin`），保留 `apps/api/src/index.ts` 原有 monorepo 行為 100% 不變；於 `kindle-svg.ts` 補上 `'Noto Sans CJK TC'` 家族名稱，並於 `kindle-png.ts` 新增 `REINK_FALLBACK_FONT_FILES` 低優先回退（無系統中文字型之 Linux／樹莓派亦可直接渲染繁中 PNG）；同步修正 `scripts/standalone.mjs` 開啟 SQLite 參數鍵名（`{ path: dbPath }`）。
+  - **單一公開 npm 套件 `packages/cli`（`reink-weather`）**：
+    - 零 `workspace:*` 依賴污染，runtime 僅外部相依 `@resvg/resvg-js`；其餘 API／Core／Shared／Hono／Zod 以 `esbuild` 打包為單一 `~900 KiB` ESM bundle（`dist/cli.js`）。
+    - `bin/reink-weather.js` 內建 Node `>= 24.0.0` 友善版本檢查；統一 CLI 支援 `reink-weather [start]`、`standalone <preflight|deploy|sync-schedule|status|restore>`、`kindle <push|watch|kiosk|restore|status>`、`--version` 與 `--help`。
+    - 預設將 SQLite 與 `.env` 持久化於 `~/.reink-weather/`（支援 `--data-dir` / `--db` / `--env-file` / `REINK_DATA_DIR` / `DATABASE_PATH` 覆寫），避免 `npx` 快取清理遺失設定。
+    - `packages/cli/scripts/build.mjs` 自動打包並複製 `apps/web/dist`、繁體字型子集、`udev` 範本、預編譯 ARMv7 靜態 `reink-standalone`（驗證 32-bit ARM LE ELF 標頭，`--require-standalone-binary` 於發版建置強制檢查）與 npmjs.com 絕對連結版 `README.md` + `LICENSE`（總打包體積僅 **`4.7 MB`**／17 個檔案）。
+  - **GitHub Actions CI 與自動發版工作流程（`.github/workflows/`）**：
+    - `ci.yml`：PR／Push 自動執行 Node 24 TypeScript 型別檢查、建置、Vitest 與 Rust `cargo test` + ARMv7 交叉編譯。
+    - `release.yml`：推送 `v*` tag（或手動 `workflow_dispatch` 附 `dry_run` 預演）自動驗證版號一致、跑完 TS/Rust 測試、免 Docker 交叉編譯 ARMv7 執行檔、打包並於獨立目錄實測 `.tgz`、發佈至 npm（支援 `--provenance` 與 prerelease 自動切 `next` tag）並建立附帶 `reink-standalone-armv7-musleabihf` + `.sha256` 之 GitHub Release。
+  - **驗證**：`pnpm typecheck`、`pnpm build:cli`、全倉 Vitest **209/209**（`shared` 14 + `core` 90 + `api` 78 + `web` 17 + `cli` 10）全過；以 `npm pack` 打包 `reink-weather-0.2.0.tgz`（`4.7 MB`）並於隔離 `/tmp` 目錄以 `npm install`（僅裝 3 個套件、耗時 `763ms`）端到端實測啟動伺服器、`/api/health`、`/api/render/profiles`、MUI 後台 `/`、SQLite 持久化與內建 ARMv7 執行檔自動就緒。
+
+### Session 026+（長期選配擴充）
+- **Standalone 遠端 HTTPS 行程同步（方案 B，選配）**：延續 ADR-013 `ScheduleSyncSnapshot`（`schedule.json`）契約，擴充 `sync.scheduleUrl` + `ETag`/`If-Modified-Since` 304 條件拉取與短逾時回退（詳見 `docs/04-standalone-schedule-sync-spec.md` §8）。
+- **Docker 範本與 Compose（低優先）**：提供參考 `Dockerfile`／`docker-compose.yml`（Node 24 + Volume 掛載），服務 NAS／樹莓派 24/7 常駐部署。
+- **選擇性功能擴充與清理**：6 吋機選配大字模式、Google Calendar 整合（維持低優先 opt-in）、清理舊版 `KindleDisplayView.tsx`。

@@ -6,7 +6,24 @@
 
 ## 1. 建置與部署（Production）
 
-### 單一服務模式（預設）
+### `npx reink-weather` 單一套件模式（推薦・免 clone／免編譯）
+
+只需安裝 **Node.js `>= 24.0.0`**，無需 `git clone`、無需 `pnpm`，也無需安裝 Rust 交叉編譯工具鏈：
+
+```bash
+# 直接啟動（或透過 npm install -g reink-weather 全域安裝）
+npx reink-weather
+
+# 指定連接埠與持久化目錄（預設為 ~/.reink-weather）
+npx reink-weather --port 3000 --data-dir ~/.reink-weather
+```
+
+- **資料持久化**：預設將 SQLite 寫入 `~/.reink-weather/weather.sqlite`，不會因 `npx` 清除暫存而遺失地區、行程或裝置設定；可透過 `--data-dir`、`--db`、`REINK_DATA_DIR` 或 `DATABASE_PATH` 覆寫。
+- **`.env` 載入順序**：系統依序載入 `--env-file`（若有）→ 當前目錄 `.env` → `~/.reink-weather/.env`（不覆蓋已存在之 Shell 環境變數）。
+- **內建資產**：套件已隨附建置完成之 MUI 管理後台、預編譯 Kobo/Kindle 共用 ARMv7 靜態 `reink-standalone` 執行檔、`udev` 範本與精簡繁體字型子集（Linux 若無系統中文字型，伺服器端 PNG 渲染亦會自動回退使用內建字型子集）。
+- **統一 CLI 子指令**：`npx reink-weather standalone <preflight|deploy|sync-schedule|status|restore>` 與 `npx reink-weather kindle <push|watch|kiosk|restore|status>`。
+
+### 單一服務模式（從原始碼建置）
 
 執行建置後，透過 `pnpm start` 即可由**單一 Node.js 24 行程**同時提供 `/api/*` REST API 與 `apps/web/dist` MUI 管理後台，無需額外架設 Nginx 或獨立前端伺服器：
 

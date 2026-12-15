@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node-workspace:
+    name: TypeScript / Node 24
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Build workspace & CLI bundle
+        run: pnpm build
+
+      - name: Run Vitest suite
+        run: pnpm test
+
+  rust-standalone:
+    name: Rust Standalone (tests + ARMv7 build)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain (ARMv7 musl)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: armv7-unknown-linux-musleabihf
+
+      - name: Cache Cargo registry & target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            devices/eink-standalone/target/
+          key: rust-standalone-${{ runner.os }}-${{ hashFiles('devices/eink-standalone/Cargo.lock') }}
+          restore-keys: |
+            rust-standalone-${{ runner.os }}-
+
+      - name: Run Rust tests
+        working-directory: devices/eink-standalone
+        run: cargo test
+
+      - name: Cross-compile ARMv7 static binary
+        working-directory: devices/eink-standalone
+        run: cargo build --release --target armv7-unknown-linux-musleabihf

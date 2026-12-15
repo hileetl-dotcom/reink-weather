@@ -11,6 +11,9 @@ importers:
       '@types/node':
         specifier: ^24.0.0
         version: 24.19.4
+      esbuild:
+        specifier: ^0.25.12
+        version: 0.25.12
       typescript:
         specifier: ^5.8.2
         version: 5.9.3
@@ -85,6 +88,12 @@ importers:
       vite:
         specifier: ^6.2.5
         version: 6.4.6(@types/node@24.19.4)(tsx@4.23.15)
+
+  packages/cli:
+    dependencies:
+      '@resvg/resvg-js':
+        specifier: ^2.6.2
+        version: 2.6.2
 
   packages/core:
     dependencies:
