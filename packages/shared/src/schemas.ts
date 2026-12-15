@@ -1212,6 +1212,11 @@ export const StandaloneDeviceStateResponseSchema = z.object({
   configuredLocationName: z.string().optional(),
   configuredOrientation: EinkOrientationSchema.optional(),
   cwaKeyConfiguredOnServer: z.boolean(),
+  scheduleSynced: z.boolean().default(false),
+  scheduleSyncedAt: z.string().min(1).optional(),
+  scheduleOverrideLocationName: z.string().min(1).optional(),
+  scheduleEventCount: z.number().int().nonnegative().optional(),
+  scheduleUpcomingEventCount: z.number().int().nonnegative().optional(),
   trialReport: StandaloneTrialReportSchema.optional(),
   recentLogs: z.array(z.string()).default([]),
   checkedAt: z.string().min(1),
@@ -1260,6 +1265,10 @@ export const StandaloneDeployRequestSchema = z.object({
   bootGuardCountdownSeconds: z.number().int().min(5).max(120).optional(),
   /** 進階選項：觸控裝置路徑（預設 /dev/input/event1） */
   touchDevice: z.string().trim().min(1).optional(),
+  /** 佈署時是否順便同步最新預設地點與未來行程快照（schedule.json，預設 true，ADR-013） */
+  syncScheduleOnDeploy: z.boolean().default(true),
+  /** 佈署初始同步涵蓋天數（預設 14 天，1–30 天） */
+  scheduleHorizonDays: z.number().int().min(1).max(30).default(14),
 });
 export type StandaloneDeployRequest = z.infer<typeof StandaloneDeployRequestSchema>;
 
@@ -1316,9 +1325,71 @@ export const StandaloneRestoreResponseSchema = z.object({
   host: z.string().min(1),
   autostartRemoved: z.boolean(),
   apiKeyWiped: z.boolean(),
+  scheduleRemoved: z.boolean().optional(),
   configDeleted: z.boolean(),
   hotRestored: z.boolean(),
   message: z.string().min(1),
   restoredAt: z.string().min(1),
 });
 export type StandaloneRestoreResponse = z.infer<typeof StandaloneRestoreResponseSchema>;
+
+// ===== Standalone 離線地點與行程同步契約（ADR-013 / SESSION-024） =====
+
+/** POST /api/eink/devices/:id/standalone/sync-schedule 請求 */
+export const StandaloneSyncScheduleRequestSchema = z.object({
+  host: z.string().trim().min(1).optional(),
+  horizonDays: z.number().int().min(1).max(30).default(14),
+  maxEvents: z.number().int().min(1).max(60).default(60),
+  overrideLocationId: z.string().trim().min(1).optional(),
+  triggerReload: z.boolean().default(true),
+});
+export type StandaloneSyncScheduleRequest = z.infer<typeof StandaloneSyncScheduleRequestSchema>;
+
+/** 同步過程中因無法解析地點或座標而跳過的行程摘要 */
+export const StandaloneSyncScheduleSkippedEventSchema = z.object({
+  eventId: z.string().min(1),
+  title: z.string().min(1),
+  startTime: z.string().min(1),
+  endTime: z.string().min(1),
+  reason: z.string().min(1),
+});
+export type StandaloneSyncScheduleSkippedEvent = z.infer<
+  typeof StandaloneSyncScheduleSkippedEventSchema
+>;
+
+/** POST /api/eink/devices/:id/standalone/sync-schedule 回應 */
+export const StandaloneSyncScheduleResponseSchema = z.object({
+  ok: z.literal(true),
+  deviceId: z.string().min(1),
+  driver: EinkDeviceDriverTypeSchema,
+  platform: z.enum(['kobo', 'kindle']),
+  host: z.string().min(1),
+  remoteScheduleFile: z.string().min(1),
+  syncedAt: z.string().min(1),
+  horizonDays: z.number().int().min(1).max(30),
+  overrideLocation: z.object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    county: z.string(),
+    township: z.string().optional(),
+    countryCode: z.string().min(1),
+    lat: z.number(),
+    lon: z.number(),
+    cwaDataset3Day: z.string().optional(),
+  }),
+  syncedEventCount: z.number().int().nonnegative(),
+  syncedEvents: z.array(
+    z.object({
+      id: z.string().min(1),
+      title: z.string().min(1),
+      startTime: z.string().min(1),
+      endTime: z.string().min(1),
+      locationName: z.string().min(1),
+    }),
+  ),
+  skippedEvents: z.array(StandaloneSyncScheduleSkippedEventSchema),
+  daemonRunning: z.boolean(),
+  sighupSent: z.boolean(),
+  message: z.string().min(1),
+});
+export type StandaloneSyncScheduleResponse = z.infer<typeof StandaloneSyncScheduleResponseSchema>;

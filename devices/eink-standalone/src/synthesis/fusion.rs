@@ -264,6 +264,7 @@ pub fn fuse_weighted_slots(
     raw_entries: &[WeightedSlot<'_>],
     location: &LocationRef,
     source_type: SegmentSourceType,
+    matched_event_title: Option<&str>,
     start_time: String,
     end_time: String,
     primary_provider_id: Option<&str>,
@@ -435,7 +436,10 @@ pub fn fuse_weighted_slots(
     Ok(SynthesizedForecastSegment {
         location: location.clone(),
         source_type,
-        matched_event_title: None,
+        matched_event_title: matched_event_title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
         start_time,
         end_time,
         sources,
@@ -470,6 +474,7 @@ pub fn align_and_fuse_outcomes(
     location: &LocationRef,
     outcomes: &[ProviderFetchOutcome],
     source_type: SegmentSourceType,
+    matched_event_title: Option<&str>,
     window: Option<(i64, i64)>,
     provider_configs: &[ProviderWeightConfig],
     primary_provider_id: Option<&str>,
@@ -610,6 +615,7 @@ pub fn align_and_fuse_outcomes(
             &weighted_slots,
             location,
             source_type,
+            matched_event_title,
             start_time,
             end_time,
             primary_provider_id,

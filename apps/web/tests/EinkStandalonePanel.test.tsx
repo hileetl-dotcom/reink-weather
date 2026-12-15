@@ -266,4 +266,125 @@ describe('EinkStandalonePanel (MUI Standalone Deploy + Safe-Persistent Default +
       expect(screen.getByText(/安全試驗模式佈署完成/)).toBeInTheDocument();
     });
   });
+
+  it('syncs default location & upcoming schedule with horizon selector and renders skipped-event warnings (ADR-013)', async () => {
+    const notify = vi.fn();
+    let capturedSyncBody: Record<string, unknown> | undefined;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/standalone/sync-schedule')) {
+        capturedSyncBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        return jsonResponse({
+          ok: true,
+          deviceId: 'kobo-1',
+          driver: 'kobo',
+          platform: 'kobo',
+          host: 'kobo',
+          remoteScheduleFile: '/mnt/onboard/.adds/reink-weather/schedule.json',
+          syncedAt: '2026-12-15T10:00:00+08:00',
+          horizonDays: 30,
+          overrideLocation: {
+            id: 'tw-taichung-xitun',
+            name: '臺中市西屯區',
+            county: '臺中市',
+            township: '西屯區',
+            countryCode: 'TW',
+            lat: 24.1632,
+            lon: 120.6406,
+            cwaDataset3Day: 'F-D0047-073',
+          },
+          syncedEventCount: 1,
+          syncedEvents: [
+            {
+              id: 'evt-hsinchu',
+              title: '新竹客戶會議',
+              startTime: '2026-12-15T13:00:00+08:00',
+              endTime: '2026-12-15T18:00:00+08:00',
+              locationName: '新竹市東區',
+            },
+          ],
+          skippedEvents: [
+            {
+              eventId: 'evt-bad',
+              title: '未知地點行程',
+              startTime: '2026-12-16T09:00:00+08:00',
+              endTime: '2026-12-16T11:00:00+08:00',
+              reason: '無法解析行程地點',
+            },
+          ],
+          daemonRunning: true,
+          sighupSent: true,
+          message:
+            '已同步：預設地區「臺中市西屯區」＋未來 30 天 1 筆行程，並已通知裝置即時熱重載重刷畫面；另有 1 筆無法解析行程已跳過。',
+        });
+      }
+      if (url.includes('/standalone/status')) {
+        return jsonResponse({
+          ok: true,
+          deviceId: 'kobo-1',
+          driver: 'kobo',
+          host: 'kobo',
+          installed: true,
+          binaryPath: '/usr/local/reink-weather/bin/reink-standalone',
+          running: true,
+          pid: 1234,
+          autostartInstalled: false,
+          hasConfig: true,
+          hasCwaApiKey: false,
+          configuredLocationName: '臺北市大安區',
+          cwaKeyConfiguredOnServer: false,
+          scheduleSynced: true,
+          scheduleSyncedAt: '2026-12-15T10:00:00+08:00',
+          scheduleOverrideLocationName: '臺中市西屯區',
+          scheduleEventCount: 2,
+          scheduleUpcomingEventCount: 1,
+          recentLogs: [],
+          checkedAt: '2026-12-15T10:01:00+08:00',
+        });
+      }
+      return jsonResponse({ error: { code: 'NOT_FOUND', message: url } }, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <EinkStandalonePanel
+        device={makeDevice('kobo')}
+        selectedHost="kobo"
+        orientation="landscape-right"
+        hours={24}
+        frontlight={0}
+        warmth={9}
+        controlEnabled={true}
+        actionBusy={false}
+        onBusyChange={() => {}}
+        onRefreshDevices={async () => {}}
+        onNotify={notify}
+      />,
+    );
+
+    expect(screen.getByText(/同步地點與行程（Schedule Sync/)).toBeInTheDocument();
+    expect(screen.getByText(/純電池休眠時請先插上 USB/)).toBeInTheDocument();
+
+    // Select 30 days horizon and trigger sync
+    fireEvent.click(screen.getByRole('button', { name: '30 天' }));
+    fireEvent.click(screen.getByRole('button', { name: /同步最新地點與行程/ }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/新竹客戶會議/)).toBeInTheDocument();
+    });
+    expect(capturedSyncBody).toMatchObject({
+      host: 'kobo',
+      horizonDays: 30,
+      triggerReload: true,
+    });
+    expect(screen.getByText(/未知地點行程/)).toBeInTheDocument();
+    expect(screen.getByText(/無法解析行程地點/)).toBeInTheDocument();
+
+    // Query device status and verify synced schedule chip renders
+    fireEvent.click(screen.getByRole('button', { name: /查詢裝置狀態/ }));
+    await waitFor(() => {
+      expect(screen.getByText(/行程同步：臺中市西屯區（未來 1 筆）/)).toBeInTheDocument();
+    });
+  });
 });

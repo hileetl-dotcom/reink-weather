@@ -27,6 +27,7 @@
     "standalone:build": "node scripts/standalone.mjs build",
     "standalone:preflight": "node scripts/standalone.mjs preflight",
     "standalone:deploy": "node scripts/standalone.mjs deploy",
+    "standalone:sync-schedule": "node scripts/standalone.mjs sync-schedule",
     "standalone:status": "node scripts/standalone.mjs status",
     "standalone:restore": "node scripts/standalone.mjs restore"
   },

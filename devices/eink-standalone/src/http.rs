@@ -6,6 +6,10 @@ use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 pub const DEFAULT_HTTP_TIMEOUT_SECS: u64 = 15;
 
+pub trait JsonFetcher {
+    fn get_json(&self, url: &str, headers: &[(&str, &str)]) -> Result<serde_json::Value, String>;
+}
+
 pub struct HttpClient {
     agent: Agent,
 }
@@ -51,5 +55,11 @@ impl HttpClient {
         }
 
         serde_json::from_str(&body).map_err(|err| format!("Invalid JSON response: {err}"))
+    }
+}
+
+impl JsonFetcher for HttpClient {
+    fn get_json(&self, url: &str, headers: &[(&str, &str)]) -> Result<serde_json::Value, String> {
+        HttpClient::get_json(self, url, headers)
     }
 }

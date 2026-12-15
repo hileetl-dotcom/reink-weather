@@ -8,6 +8,7 @@ import {
   type StandaloneDeviceStateResponse,
   type StandalonePreflightResponse,
   type StandaloneRestoreResponse,
+  type StandaloneSyncScheduleResponse,
 } from '@weather/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
@@ -16,6 +17,8 @@ import {
   REMOTE_KINDLE_STANDALONE_BIN,
   REMOTE_KINDLE_STANDALONE_CONFIG,
   REMOTE_KINDLE_STANDALONE_FONTS_DIR,
+  REMOTE_KINDLE_STANDALONE_SCHEDULE,
+  REMOTE_STANDALONE_SCHEDULE,
   REMOTE_STANDALONE_UDEV_RULE,
   STANDALONE_FONT_FILES,
   inspectArmv7ElfBinary,
@@ -712,8 +715,177 @@ describe('Standalone Deploy Service & REST API (ADR-012 / SESSION-020)', () => {
     expect(restored.driver).toBe('kindle');
     expect(restored.autostartRemoved).toBe(false);
     expect(restored.apiKeyWiped).toBe(true);
+    expect(restored.scheduleRemoved).toBe(true);
     expect(restored.hotRestored).toBe(true);
     expect(restored.message).toContain('lab126_gui');
     expect(db.einkDevices.getById(DEFAULT_EINK_KINDLE_DEVICE_ID)?.operationMode).toBe('push');
+  });
+
+  it('syncs primary default location + upcoming 14-day events atomically to schedule.json, sends SIGHUP, and reports status (ADR-013)', async () => {
+    let uploadedScheduleJson = '';
+    const fixedNow = new Date('2026-12-15T09:00:00+08:00');
+    const taichungXitun = findTaiwanTownshipById('tw-taichung-xitun')!;
+
+    const { app, db, kobo, calls } = setupTestApp({
+      sshHandler: async (_host, cmd, opts) => {
+        if (cmd.includes(`${REMOTE_STANDALONE_SCHEDULE}.tmp`) && opts?.stdin) {
+          uploadedScheduleJson = opts.stdin.toString('utf8');
+          return { stdout: 'DAEMON_RUNNING=1\nSIGHUP_SENT=1\n', stderr: '' };
+        }
+        if (cmd.includes('REINK_STATUS_BEGIN=1')) {
+          const schedB64 = Buffer.from(uploadedScheduleJson, 'utf8').toString('base64');
+          return {
+            stdout: [
+              'REINK_STATUS_BEGIN=1',
+              'INSTALLED=1',
+              'RUNNING=1',
+              'PID=4321',
+              'AUTOSTART=0',
+              'HAS_CONFIG=1',
+              'CONFIG_B64=',
+              'HAS_SCHEDULE=1',
+              `SCHEDULE_B64=${schedB64}`,
+              'TRIAL_REPORT_B64=',
+              'LOGS_B64=',
+              'REINK_STATUS_END=1',
+            ].join('\n'),
+            stderr: '',
+          };
+        }
+        return { stdout: 'OK', stderr: '' };
+      },
+    });
+
+    // Switch primary default location in SQLite to Taichung Xitun
+    db.defaultLocations.create({
+      location: taichungXitun,
+      isPrimary: true,
+    });
+
+    // Add 3 events: 1 resolvable upcoming (within 14d), 1 unresolvable location (should be skipped), 1 beyond 14d window (filtered out by DB)
+    const nowPlus2h = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
+    const nowPlus5h = new Date(Date.now() + 5 * 3600 * 1000).toISOString();
+    const nowPlus6h = new Date(Date.now() + 6 * 3600 * 1000).toISOString();
+    const nowPlus8h = new Date(Date.now() + 8 * 3600 * 1000).toISOString();
+    const farFutureStart = new Date(Date.now() + 25 * 24 * 3600 * 1000).toISOString();
+    const farFutureEnd = new Date(Date.now() + 25 * 24 * 3600 * 1000 + 3600 * 1000).toISOString();
+
+    db.scheduleEvents.create({
+      id: 'evt-hsinchu-sync',
+      title: '新竹客戶簡報',
+      startTime: nowPlus2h,
+      endTime: nowPlus5h,
+      locationId: 'tw-hsinchu-city-east',
+    });
+    db.scheduleEvents.create({
+      id: 'evt-unknown-loc',
+      title: '神秘星際基地',
+      startTime: nowPlus6h,
+      endTime: nowPlus8h,
+      rawLocationText: '火星奧林帕斯山',
+    });
+    db.scheduleEvents.create({
+      id: 'evt-beyond-14d',
+      title: '下月高雄行',
+      startTime: farFutureStart,
+      endTime: farFutureEnd,
+      locationId: 'tw-kaohsiung-lingya',
+    });
+
+    const syncRes = await app.request(`/api/eink/devices/${kobo.id}/standalone/sync-schedule`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ host: 'kobo', horizonDays: 14, triggerReload: true }),
+    });
+    expect(syncRes.status).toBe(200);
+    const synced = (await syncRes.json()) as StandaloneSyncScheduleResponse;
+
+    expect(synced.ok).toBe(true);
+    expect(synced.platform).toBe('kobo');
+    expect(synced.remoteScheduleFile).toBe(REMOTE_STANDALONE_SCHEDULE);
+    expect(synced.overrideLocation.id).toBe('tw-taichung-xitun');
+    expect(synced.overrideLocation.cwaDataset3Day).toBe('F-D0047-073');
+    expect(synced.syncedEventCount).toBe(1);
+    expect(synced.syncedEvents[0]).toMatchObject({
+      id: 'evt-hsinchu-sync',
+      title: '新竹客戶簡報',
+      locationName: '新竹市東區',
+    });
+    expect(synced.skippedEvents).toHaveLength(1);
+    expect(synced.skippedEvents[0]?.eventId).toBe('evt-unknown-loc');
+    expect(synced.daemonRunning).toBe(true);
+    expect(synced.sighupSent).toBe(true);
+
+    // Ensure sync-schedule NEVER touched config.json
+    expect(calls.some((c) => c.cmd.includes('config.json'))).toBe(false);
+    expect(calls.some((c) => c.cmd.includes('kill -HUP'))).toBe(true);
+
+    const parsedSched = JSON.parse(uploadedScheduleJson) as {
+      schemaVersion: number;
+      horizonDays: number;
+      overrideLocation: { id: string; cwaDataset3Day: string };
+      events: Array<{ id: string; updatedAt?: string; location: { cwaDataset3Day: string } }>;
+    };
+    expect(parsedSched.schemaVersion).toBe(1);
+    expect(parsedSched.horizonDays).toBe(14);
+    expect(parsedSched.overrideLocation.id).toBe('tw-taichung-xitun');
+    expect(parsedSched.events).toHaveLength(1);
+    expect(parsedSched.events[0]?.updatedAt).toBeTruthy();
+    expect(parsedSched.events[0]?.location.cwaDataset3Day).toBe('F-D0047-053');
+
+    // Status probe reflects synced schedule summary
+    const statusRes = await app.request(
+      `/api/eink/devices/${kobo.id}/standalone/status?host=kobo`,
+    );
+    expect(statusRes.status).toBe(200);
+    const status = (await statusRes.json()) as StandaloneDeviceStateResponse;
+    expect(status.scheduleSynced).toBe(true);
+    expect(status.scheduleOverrideLocationName).toBe('臺中市西屯區');
+    expect(status.scheduleEventCount).toBe(1);
+    expect(status.scheduleUpcomingEventCount).toBe(1);
+    expect(fixedNow.getTime()).toBeGreaterThan(0);
+  });
+
+  it('returns sleep-friendly guidance on SSH timeout and supports Kindle schedule path + daemon stopped state', async () => {
+    // 1. Kindle sync when daemon is stopped -> daemonRunning: false, sighupSent: false, writes to /var/local/reink-weather/schedule.json
+    const { app: kindleApp } = setupTestApp({
+      sshHandler: async (_host, cmd) => {
+        expect(cmd).toContain(`${REMOTE_KINDLE_STANDALONE_SCHEDULE}.tmp`);
+        return { stdout: 'DAEMON_RUNNING=0\nSIGHUP_SENT=0\n', stderr: '' };
+      },
+    });
+
+    const kindleSyncRes = await kindleApp.request(
+      `/api/eink/devices/${DEFAULT_EINK_KINDLE_DEVICE_ID}/standalone/sync-schedule`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host: 'kindle-usb', horizonDays: 7 }),
+      },
+    );
+    expect(kindleSyncRes.status).toBe(200);
+    const kindleSynced = (await kindleSyncRes.json()) as StandaloneSyncScheduleResponse;
+    expect(kindleSynced.platform).toBe('kindle');
+    expect(kindleSynced.remoteScheduleFile).toBe(REMOTE_KINDLE_STANDALONE_SCHEDULE);
+    expect(kindleSynced.daemonRunning).toBe(false);
+    expect(kindleSynced.sighupSent).toBe(false);
+    expect(kindleSynced.message).toContain('下次啟動後自動生效');
+
+    // 2. SSH timeout during deep sleep returns clear USB-wake guidance
+    const { app: sleepApp, kobo } = setupTestApp({
+      sshHandler: async () => {
+        throw new Error('ssh: connect to host kobo port 22: Operation timed out');
+      },
+    });
+
+    const sleepRes = await sleepApp.request(`/api/eink/devices/${kobo.id}/standalone/sync-schedule`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ host: 'kobo' }),
+    });
+    expect(sleepRes.status).toBe(502);
+    const errBody = (await sleepRes.json()) as { error: { message: string } };
+    expect(errBody.error.message).toContain('深度休眠');
+    expect(errBody.error.message).toContain('USB');
   });
 });

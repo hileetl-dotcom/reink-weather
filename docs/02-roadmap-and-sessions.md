@@ -1,6 +1,6 @@
 # 階段里程碑與多 Session 分工規劃
 
-> 狀態：`v1.14`  
+> 狀態：`v1.16`  
 > 最後更新：2026-12-15
 
 ---
@@ -185,8 +185,30 @@
   - **CLI（`scripts/standalone.mjs`）與 MUI 後台（`apps/web`）**：CLI 新增 `--driver kobo|kindle`（含 `--profile`/`--host` 自動推斷）與 `--autostart`（僅 Kobo 進階選項，對 Kindle 明確拒絕）；MUI `EinkStandalonePanel` 全面支援 Kindle 與 Kobo，預設安全常駐（Kindle 隱藏 Kobo 專屬 `udev`／30 秒緩衝設定並顯示安全常駐說明；Kobo 僅於勾選進階 `udev` 且未通過試驗時顯示二次確認警語），保留可選「安全試驗模式」。
   - **驗證與實體 PW5 全閉環驗收**：全倉 TS 測試 **188/188**、Rust 測試 **37/37**、`pnpm typecheck`、`pnpm build` 全部通過；實體 **Kindle Paperwhite 5（FW 5.19.2 via `kindle-usb`）** 完整端到端驗收通過：雙端 Preflight **11/11 全綠** → 一鍵佈署至 `/var/local/reink-weather` ＋遠端 `--check-config` 通過 → 第 1 輪 `FBInk -a -W GC16` 全刷 `179ms`（峰值記憶體 `23.4 MiB`） → **拔線純電池 RTC `mem` 深度休眠 `RTC_WAKE rc=0 slept=60s remaining=0s usb=false`（誤差 0 秒）、`lipc wirelessEnable` 冷重連 `7s`、`FBInk` 全刷 `153ms`** → **插回 USB 立即喚醒（`usb=true`、Wi-Fi `7s` 恢復）** → SHA256 去重免重傳驗證 → `standalone:restore` 原子抹除金鑰並恢復 `lab126_gui`，詳見 `docs/handoff/SESSION-022-standalone-kindle-deploy-and-safe-resident.md`。
 
-### Session 023+（發佈分發、USB 行程同步與選配擴充）
-- **Standalone USB 喚醒同步行程（Schedule Sync）**：基於 Session 021 預留之 `SIGHUP`、`ConfigReloadWatcher` 與獨立 `schedule.json`（`ScheduleSyncSnapshot`），實作 Rust 離線行程地點解析器＋後端 `POST /api/eink/devices/:id/standalone/sync-schedule`＋MUI「同步最新地點與行程」按鈕。
+### Session 023（已完成）：Standalone 離線地點與行程同步機制評估與規格定案（ADR-013）
+- **產出**：
+  - 完成四種 Standalone 地點與行程同步通道評估（方案 A：USB/區網 SSH 原子推送；方案 B：遠端 HTTPS `schedule.json` 條件拉取；方案 C：裝置直讀 `.ics`；方案 D：USB 隨身碟拖放），拍板 **ADR-013**：以**方案 A 為主線**（零常駐伺服器、複用 `SESSION-021` USB 喚醒與 `SIGHUP`/`ConfigReloadWatcher`、預設同步未來 **14 天**／上限 60 筆，貼近一般模式跨區分段預報與行程徽章），並訂定省電護欄（單輪上限 4 個不重複地點＋同縣市 CWA `F-D0047` 單輪快取）、隱私清理（`restore` 同步刪除 `schedule.json`）與 TS/Rust 共用行程 Fixture 契約；將**方案 B** 收錄為未來選配擴充評估案。
+  - 新增完整規格文件 `docs/04-standalone-schedule-sync-spec.md`，更新 `docs/00-discussion-draft.md`（ADR-013）、`docs/02-roadmap-and-sessions.md`（`v1.15`）並完成 `docs/handoff/SESSION-023-standalone-schedule-sync-spec.md` 交辦實作。
+
+### Session 024（已完成）：Standalone 離線地點與行程同步實作（方案 A / ADR-013）
+- **產出**：
+  - **TS / Rust 共用行程解析測試 Fixture**：新增 `packages/core/tests/fixtures/schedule-resolution-cases.json`（涵蓋 6+ 組場景：無行程回退 `overrideLocation`、單日跨區 `mixed`、跨日完整覆蓋 `schedule`、重疊優先序含短時長／`updatedAt`／較晚開始／`id` 字典序、過期／視窗外／無效區間忽略、相鄰同目標自動合併），由 `@weather/core` Vitest 與 `devices/eink-standalone` `cargo test` 共同驗證 100% 行為零漂移。
+  - **Rust 裝置端離線行程解析、省電快取與多目標合成（`devices/eink-standalone`）**：
+    - 擴充 `src/config.rs`（`ScheduleSyncSnapshot.horizon_days`、`ScheduleEventSnapshot.updated_at`、`StandaloneConfig::effective_schedule_file()` 平台預設回退、`ScheduleSyncSnapshot::load_from_path()` 靜默缺檔／損毀報警與 `count_upcoming()`）。
+    - 新增 `src/schedule_resolver.rs`：完整對齊 TS 三層優先序、基本區間切分、重疊優先序、相鄰合併與 `MAX_UNIQUE_LOCATIONS_PER_CYCLE = 4` 省電護欄（超限時優先保留有效預設地點與最早出現行程地點，並記錄 `SCHEDULE_CAP` 警告）。
+    - 擴充 `src/http.rs`（`JsonFetcher` trait）、`src/providers/cwa.rs`（`CwaDatasetCache` 同縣市 `F-D0047-*` 與 `F-C0032-001` 單輪記憶體快取）與 `src/providers/mod.rs`（`fetch_providers_for_locations()` 去重＋海外自動略過 CWA）。
+    - 擴充 `src/synthesis/fusion.rs` 與 `src/synthesis/mod.rs`：補傳 `matched_event_title`、新增 `SynthesisTarget` 與 `synthesize_targets()` 並動態計算 `resolved_by`（`default` / `schedule` / `mixed`）。
+    - 整合 `src/kindle.rs`、`src/platform.rs`、`src/daemon.rs`、`src/main.rs`：`PlatformPaths.schedule_file`、`ConfigReloadWatcher` 預設監看 `effective_schedule_file()`、`reload_config_in_place()` 記錄 `SCHEDULE_RELOADED`、`--check-config --json` 回報行程快照摘要、`perform_platform_safe_restore()` 同步刪除 `schedule.json` 並回報 `scheduleRemoved`。
+  - **共享契約、後端服務與 REST API（`@weather/shared` & `apps/api`）**：
+    - 擴充 `packages/shared/src/schemas.ts` 新增 `StandaloneSyncSchedule{Request,SkippedEvent,Response}Schema`，擴充 `StandaloneDeployRequestSchema`（`syncScheduleOnDeploy`、`scheduleHorizonDays`）、`StandaloneDeviceStateResponseSchema`（`scheduleSynced*`）與 `StandaloneRestoreResponseSchema`（`scheduleRemoved`）。
+    - 擴充 `apps/api/src/services/eink/standalone-service.ts`、`eink-device-controller.ts` 與 `app.ts`：新增 `buildScheduleSyncSnapshot()`、`StandaloneDeployService.syncSchedule()` 與 `POST /api/eink/devices/:id/standalone/sync-schedule`（SQLite 主要預設地區＋未來 N 天行程預解析 → SSH stdin `.tmp` + `mv` 原子寫入不碰 `config.json` → PID 存活時送 `kill -HUP` → 深度休眠逾時提示）；整合 `deploy()` 初始同步、`getDeviceStandaloneState()` 同步摘要與 `restore()` 清理 `schedule.json`。
+  - **CLI 與 MUI 後台（`scripts/standalone.mjs`、`apps/web`）**：
+    - 新增 `pnpm standalone:sync-schedule`（直讀本機 SQLite 預設地區、未來行程與選填 `--device-id`，支援 `--days`、`--location`、`--no-reload`、`--json`）。
+    - `EinkStandalonePanel.tsx` 新增「同步地點與行程（Schedule Sync · ADR-013）」操作區（上次同步狀態、7/14/30 天切換、一鍵同步按鈕、跳過行程 Warning Alert、USB 喚醒操作提示）。
+  - **驗證與 Kindle 實機驗收**：全倉 `pnpm typecheck`、`pnpm build`、TS 測試 **199/199**（`shared` 14 + `core` 90 + `api` 78 + `web` 17）、Rust `cargo test --offline` **42/42** 與 ARMv7 靜態交叉編譯（`3.2 MB`，零警告）全數通過；實體 **Kindle Paperwhite 5** 完成全閉環實測（啟動 Standalone → 拔除 USB 進純電池休眠 → MUI 後台修改預設地點並新增今日行程 → 插回 USB 喚醒 → 一鍵同步 `schedule.json` + `SIGHUP` → 裝置即時熱重載正常顯示更新後地區與今日行程），詳見 `docs/handoff/SESSION-024-standalone-schedule-sync-impl.md`。
+
+### Session 025+（發佈分發、遠端行程同步選配與擴充）
+- **Standalone 遠端 HTTPS 行程同步（方案 B，選配）**：延續 ADR-013 `ScheduleSyncSnapshot`（`schedule.json`）契約，擴充 `sync.scheduleUrl` + `ETag`/`If-Modified-Since` 304 條件拉取與短逾時回退（詳見 `docs/04-standalone-schedule-sync-spec.md` §8），服務無 24/7 常駐伺服器但需跨網路免插線更新之出差情境。
 - **零 clone 分發與一鍵執行（`npx` / npm 套件 + GitHub Releases）**：
   - 封裝單一公開 npm 套件 `reink-weather`（支援 `npx reink-weather` 與 `npm install -g reink-weather`）：以 `esbuild`／`tsup` 將 `apps/api` + `packages/core` + `packages/shared` 打包為單一 ESM bundle（`@resvg/resvg-js` 維持外部依賴）並隨附 `apps/web/dist` 靜態檔。
   - 整合統一 CLI 入口（`reink-weather start`、`reink-weather kindle <cmd>`、`reink-weather standalone <cmd>`），調整 `WEB_DIST_DIR` 依套件安裝路徑解析，並讓 CLI 模式預設將 SQLite 存於持久化使用者目錄（如 `~/.reink-weather/weather.sqlite` 或 `--data-dir`）避免 `npx` 快取清理遺失資料。

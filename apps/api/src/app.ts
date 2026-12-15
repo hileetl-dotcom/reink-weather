@@ -35,6 +35,7 @@ import {
   StandaloneDeployRequestSchema,
   StandalonePreflightRequestSchema,
   StandaloneRestoreRequestSchema,
+  StandaloneSyncScheduleRequestSchema,
   SummaryModeSchema,
   TAIWAN_COUNTIES,
   TAIWAN_LOCATIONS,
@@ -1015,6 +1016,13 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     const id = c.req.param('id');
     const body = await parseOptionalJsonBody(c, StandaloneRestoreRequestSchema);
     const result = await einkDeviceController.restoreDeviceStandalone(id, body);
+    return c.json(result);
+  });
+
+  app.post('/api/eink/devices/:id/standalone/sync-schedule', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseOptionalJsonBody(c, StandaloneSyncScheduleRequestSchema);
+    const result = await einkDeviceController.syncDeviceStandaloneSchedule(id, body);
     return c.json(result);
   });
 

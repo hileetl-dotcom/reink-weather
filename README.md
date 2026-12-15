@@ -32,7 +32,7 @@
 - **多品牌電子紙與三種運作模式（ADR-011 & ADR-012）**
   - **多解析度向量渲染**：純向量 SVG 搭配 `@resvg/resvg-js`（或裝置端純 Rust `resvg`）輸出高對比 8-bit 灰階 PNG，內建 `kindle-pw5`、`kobo-clara-2e`、`kobo-libra-2`、通用 6"/8" 規格與自訂尺寸（`400–3000 px`），自動支援橫／直式旋轉。
   - **實機驗證多品牌支援**：支援 **Kindle**（Paperwhite 5 實機驗證）、**Kobo**（Clara 2E 實機驗證，含前光＋ComfortLight 色溫與 **6 秒無重開機熱恢復**）及**通用純網址裝置**（`generic-pull`）。
-  - **Kobo & Kindle Standalone 無伺服器模式**：雙品牌共用單一 `~3.1 MB` 靜態 Rust ARMv7 執行檔（免 Docker 交叉編譯），不需常駐伺服器、僅連 Wi-Fi 即可獨立抓預報、本機渲染與純電池 RTC 深度休眠；預設採**安全常駐模式（重開機即 100% 回原廠介面，零改動 Kindle 唯讀系統）**，並內建**雙端環境檢測**、可選**安全試驗模式（2 輪自動還原）**、Kobo 進階冷開機 30 秒抗幽靈觸控緩衝頁與一鍵還原抹除金鑰。
+  - **Kobo & Kindle Standalone 無伺服器模式（ADR-012 & ADR-013）**：雙品牌共用單一 `~3.2 MB` 靜態 Rust ARMv7 執行檔（免 Docker 交叉編譯），不需常駐伺服器、僅連 Wi-Fi 即可獨立抓預報、本機渲染與純電池 RTC 深度休眠；支援 **USB 喚醒離線地點與未來 14 天行程同步（`schedule.json` + `SIGHUP` 即時熱重載、單輪 4 地點上限與同縣市 CWA 快取）**、預設**安全常駐模式（重開機即 100% 回原廠介面，零改動 Kindle 唯讀系統）**、雙端環境檢測、可選安全試驗模式與一鍵還原抹除金鑰／行程隱私。
 - **API-first 與 MUI 管理後台**
   - Hono REST API + Node.js 原生 `node:sqlite`（WAL 模式、SD 卡友善低頻維護，零 C++ 編譯依賴），單一行程即可同時托管 API 與 React + MUI 後台。
 
@@ -118,6 +118,7 @@ pnpm standalone:build
 pnpm standalone:preflight -- --host kobo
 pnpm standalone:preflight -- --driver kindle --host kindle-usb
 pnpm standalone:deploy -- --driver kindle --host kindle-usb --location tw-taipei-daan
+pnpm standalone:sync-schedule -- --driver kindle --host kindle-usb
 pnpm standalone:status -- --driver kindle --host kindle-usb
 pnpm standalone:restore -- --driver kindle --host kindle-usb
 ```
@@ -131,13 +132,13 @@ pnpm standalone:restore -- --driver kindle --host kindle-usb
 - **[電子紙裝置使用與擴充指南](./docs/guides/eink-devices.md)**：內建解析度目錄、Kindle / Kobo SSH 與 `FBInk` 事前準備、以及**如何自行新增自訂尺寸／內建 Profile／新品牌驅動**。
 - **[Kobo / Kindle Standalone 無伺服器獨立運作指南](./docs/guides/standalone-kobo.md)**：免 Docker ARMv7 交叉編譯、雙端環境檢測、安全常駐模式、可選安全試驗與安全還原／逃生門完整流程。
 - **[部署指引、環境變數與 API 端點參考](./docs/guides/deployment-and-reference.md)**：單一服務／樹莓派 `rsync` 部署注意事項、完整 `.env` 變數表與全套 REST API 端點清單。
-- **架構與設計紀錄**：[需求定案與 ADR（ADR-001~012）](./docs/00-discussion-draft.md)｜[系統架構設計](./docs/01-architecture-draft.md)｜[Standalone 設計提案](./docs/03-standalone-mode-proposal.md)｜[開發里程碑](./docs/02-roadmap-and-sessions.md)。
+- **架構與設計紀錄**：[需求定案與 ADR（ADR-001~013）](./docs/00-discussion-draft.md)｜[系統架構設計](./docs/01-architecture-draft.md)｜[Standalone 設計提案](./docs/03-standalone-mode-proposal.md)｜[Standalone 行程同步規格](./docs/04-standalone-schedule-sync-spec.md)｜[開發里程碑](./docs/02-roadmap-and-sessions.md)。
 
 ---
 
 ## 未來規劃（Roadmap）
 
-- **Standalone USB 喚醒行程同步（Schedule Sync）**：插上 USB 自動喚醒後一鍵同步最新預設地區與未來行程至 `schedule.json` 並以 `SIGHUP` 即時熱重載刷屏（硬體鉤子已就緒）。
+- **Standalone 遠端 HTTPS 行程同步（方案 B，選配）**：延續 ADR-013 `schedule.json` 契約，支援透過遠端 HTTPS（ETag/304）免插線同步出差行程（見規格書 §8）。
 - **`npx reink-weather` / npm 單一套件發佈**：支援免 `git clone`、免安裝 Rust 工具鏈，直接透過 `npx` 或 `npm install -g` 啟動伺服器或一鍵佈署預編譯之 Kobo / Kindle Standalone 執行檔。
 - **Docker Image & Compose**：提供含 Node 24 與中文字型的官方容器映像，方便 NAS 與樹莓派 24/7 常駐部署。
 - **更多裝置延伸**：預編譯 GitHub Releases 發布包與 6 吋機選配大字版型（詳見 [開發里程碑](./docs/02-roadmap-and-sessions.md)）。

@@ -2,13 +2,19 @@ import { createHash } from 'node:crypto';
 import { existsSync, openSync, readFileSync, readSync, closeSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { formatTaipeiIsoTimestamp } from '@weather/core';
+import {
+  buildLocationCatalog,
+  formatTaipeiIsoTimestamp,
+  resolveEventLocation,
+} from '@weather/core';
 import {
   StandaloneDeployResponseSchema,
   StandaloneDeviceStateResponseSchema,
   StandalonePreflightResponseSchema,
   StandaloneRestoreResponseSchema,
+  StandaloneSyncScheduleResponseSchema,
   StandaloneTrialReportSchema,
+  TAIWAN_LOCATIONS,
   findCwaCountyDatasets,
   findTaiwanLocationById,
   resolveEinkDeviceDimensions,
@@ -16,6 +22,7 @@ import {
   type EinkDeviceDriverType,
   type EinkOrientation,
   type LocationRef,
+  type ScheduleEvent,
   type StandaloneDeployMode,
   type StandaloneDeployRequest,
   type StandaloneDeployResponse,
@@ -26,6 +33,9 @@ import {
   type StandalonePreflightResponse,
   type StandaloneRestoreRequest,
   type StandaloneRestoreResponse,
+  type StandaloneSyncScheduleRequest,
+  type StandaloneSyncScheduleResponse,
+  type StandaloneSyncScheduleSkippedEvent,
   type StandaloneTrialReport,
 } from '@weather/shared';
 import {
@@ -53,6 +63,7 @@ export const REMOTE_STANDALONE_BOOT_SCRIPT = '/usr/local/reink-weather/bin/reink
 export const REMOTE_STANDALONE_FONTS_DIR = '/usr/local/reink-weather/fonts';
 export const REMOTE_STANDALONE_DATA_DIR = '/mnt/onboard/.adds/reink-weather';
 export const REMOTE_STANDALONE_CONFIG = '/mnt/onboard/.adds/reink-weather/config.json';
+export const REMOTE_STANDALONE_SCHEDULE = '/mnt/onboard/.adds/reink-weather/schedule.json';
 export const REMOTE_STANDALONE_LOG = '/mnt/onboard/.adds/reink-weather/standalone.log';
 export const REMOTE_STANDALONE_TRIAL_REPORT = '/mnt/onboard/.adds/reink-weather/trial-result.json';
 export const REMOTE_STANDALONE_STOP_FILE = '/mnt/onboard/.adds/reink-weather/STOP';
@@ -66,6 +77,7 @@ export const REMOTE_KINDLE_STANDALONE_BIN = '/var/local/reink-weather/bin/reink-
 export const REMOTE_KINDLE_STANDALONE_FONTS_DIR = '/var/local/reink-weather/fonts';
 export const REMOTE_KINDLE_STANDALONE_CONFIG_DIR = '/var/local/reink-weather';
 export const REMOTE_KINDLE_STANDALONE_CONFIG = '/var/local/reink-weather/config.json';
+export const REMOTE_KINDLE_STANDALONE_SCHEDULE = '/var/local/reink-weather/schedule.json';
 export const REMOTE_KINDLE_STANDALONE_DATA_DIR = '/mnt/us/reink-weather';
 export const REMOTE_KINDLE_STANDALONE_LOG = '/mnt/us/reink-weather/standalone.log';
 export const REMOTE_KINDLE_STANDALONE_TRIAL_REPORT = '/mnt/us/reink-weather/trial-result.json';
@@ -84,6 +96,7 @@ export interface StandaloneRemotePaths {
   fontsDir: string;
   configDir: string;
   configFile: string;
+  scheduleFile: string;
   dataDir: string;
   logFile: string;
   trialReportFile: string;
@@ -111,6 +124,7 @@ export function getStandaloneRemotePaths(driver: EinkDeviceDriverType): Standalo
       fontsDir: REMOTE_STANDALONE_FONTS_DIR,
       configDir: REMOTE_STANDALONE_DATA_DIR,
       configFile: REMOTE_STANDALONE_CONFIG,
+      scheduleFile: REMOTE_STANDALONE_SCHEDULE,
       dataDir: REMOTE_STANDALONE_DATA_DIR,
       logFile: REMOTE_STANDALONE_LOG,
       trialReportFile: REMOTE_STANDALONE_TRIAL_REPORT,
@@ -135,6 +149,7 @@ export function getStandaloneRemotePaths(driver: EinkDeviceDriverType): Standalo
       fontsDir: REMOTE_KINDLE_STANDALONE_FONTS_DIR,
       configDir: REMOTE_KINDLE_STANDALONE_CONFIG_DIR,
       configFile: REMOTE_KINDLE_STANDALONE_CONFIG,
+      scheduleFile: REMOTE_KINDLE_STANDALONE_SCHEDULE,
       dataDir: REMOTE_KINDLE_STANDALONE_DATA_DIR,
       logFile: REMOTE_KINDLE_STANDALONE_LOG,
       trialReportFile: REMOTE_KINDLE_STANDALONE_TRIAL_REPORT,
@@ -246,7 +261,36 @@ export interface StandaloneConfigPayload {
   };
   sync: {
     reloadOnConfigChange: boolean;
+    scheduleFile: string;
   };
+}
+
+export interface StandaloneScheduleLocationSnapshot {
+  id: string;
+  name: string;
+  countryCode: string;
+  county: string;
+  township: string | null;
+  lat: number;
+  lon: number;
+  cwaDataset3Day: string | null;
+}
+
+export interface StandaloneScheduleEventSnapshot {
+  id: string;
+  title: string;
+  startTime: string;
+  endTime: string;
+  updatedAt?: string;
+  location: StandaloneScheduleLocationSnapshot;
+}
+
+export interface StandaloneScheduleSyncSnapshot {
+  schemaVersion: 1;
+  syncedAt: string;
+  horizonDays: number;
+  overrideLocation: StandaloneScheduleLocationSnapshot;
+  events: StandaloneScheduleEventSnapshot[];
 }
 
 export interface StandaloneServiceDeps {
@@ -264,6 +308,8 @@ export interface StandaloneOperationContext {
   host: string;
   fbinkBin: string;
   primaryDefaultLocation?: LocationRef;
+  defaultLocations?: readonly LocationRef[];
+  listScheduleEvents?: (filter: { startTime: string; endTime: string }) => readonly ScheduleEvent[];
   execSsh: (
     host: string,
     remoteCommand: string,
@@ -519,7 +565,171 @@ export function buildStandaloneConfigPayload(params: {
           },
     sync: {
       reloadOnConfigChange: true,
+      scheduleFile: paths.scheduleFile,
     },
+  };
+}
+
+function toScheduleLocationSnapshot(
+  loc: ResolvedStandaloneLocation,
+): StandaloneScheduleLocationSnapshot {
+  return {
+    id: loc.id,
+    name: loc.name,
+    countryCode: loc.countryCode,
+    county: loc.county,
+    township: loc.township ?? null,
+    lat: loc.lat,
+    lon: loc.lon,
+    cwaDataset3Day: loc.cwaDataset3Day ?? null,
+  };
+}
+
+export function buildScheduleSyncSnapshot(params: {
+  overrideLocation: ResolvedStandaloneLocation;
+  scheduleEvents: readonly ScheduleEvent[];
+  defaultLocations?: readonly LocationRef[];
+  now: Date;
+  horizonDays: number;
+  maxEvents: number;
+}): {
+  snapshot: StandaloneScheduleSyncSnapshot;
+  syncedEvents: Array<{
+    id: string;
+    title: string;
+    startTime: string;
+    endTime: string;
+    locationName: string;
+  }>;
+  skippedEvents: StandaloneSyncScheduleSkippedEvent[];
+} {
+  const syncedAt = formatTaipeiIsoTimestamp(params.now);
+  const overrideRef: LocationRef = {
+    id: params.overrideLocation.id,
+    name: params.overrideLocation.name,
+    countryCode: params.overrideLocation.countryCode,
+    county: params.overrideLocation.county,
+    ...(params.overrideLocation.township ? { township: params.overrideLocation.township } : {}),
+    lat: params.overrideLocation.lat,
+    lon: params.overrideLocation.lon,
+  };
+  const catalog = buildLocationCatalog(TAIWAN_LOCATIONS, [
+    ...(params.defaultLocations ?? []),
+    overrideRef,
+  ]);
+
+  const sortedEvents = [...params.scheduleEvents].sort((a, b) => {
+    const startDiff = Date.parse(a.startTime) - Date.parse(b.startTime);
+    if (startDiff !== 0) return startDiff;
+    const endDiff = Date.parse(a.endTime) - Date.parse(b.endTime);
+    if (endDiff !== 0) return endDiff;
+    return a.id.localeCompare(b.id);
+  });
+
+  const resolvedSnapshots: StandaloneScheduleEventSnapshot[] = [];
+  const syncedEvents: Array<{
+    id: string;
+    title: string;
+    startTime: string;
+    endTime: string;
+    locationName: string;
+  }> = [];
+  const skippedEvents: StandaloneSyncScheduleSkippedEvent[] = [];
+
+  for (const event of sortedEvents) {
+    const startMs = Date.parse(event.startTime);
+    const endMs = Date.parse(event.endTime);
+    if (Number.isNaN(startMs) || Number.isNaN(endMs) || startMs >= endMs) {
+      skippedEvents.push({
+        eventId: event.id,
+        title: event.title,
+        startTime: event.startTime,
+        endTime: event.endTime,
+        reason: '行程起訖時間無效',
+      });
+      continue;
+    }
+
+    const resolvedLoc = resolveEventLocation(event, catalog);
+    if (!resolvedLoc) {
+      skippedEvents.push({
+        eventId: event.id,
+        title: event.title,
+        startTime: event.startTime,
+        endTime: event.endTime,
+        reason: '無法解析行程地點（請指定有效的台灣縣市／鄉鎮或已存預設地區）',
+      });
+      continue;
+    }
+
+    if (
+      resolvedLoc.lat === undefined ||
+      resolvedLoc.lon === undefined ||
+      !Number.isFinite(resolvedLoc.lat) ||
+      !Number.isFinite(resolvedLoc.lon)
+    ) {
+      skippedEvents.push({
+        eventId: event.id,
+        title: event.title,
+        startTime: event.startTime,
+        endTime: event.endTime,
+        reason: `地區「${resolvedLoc.name}」缺少經緯度座標，無法供裝置離線查詢`,
+      });
+      continue;
+    }
+
+    if (resolvedSnapshots.length >= params.maxEvents) {
+      skippedEvents.push({
+        eventId: event.id,
+        title: event.title,
+        startTime: event.startTime,
+        endTime: event.endTime,
+        reason: `超過單次同步行程上限（最多 ${params.maxEvents} 筆）`,
+      });
+      continue;
+    }
+
+    const cwaDataset =
+      resolvedLoc.countryCode === 'TW'
+        ? findCwaCountyDatasets(resolvedLoc.county)?.threeDay
+        : undefined;
+
+    resolvedSnapshots.push({
+      id: event.id,
+      title: event.title,
+      startTime: event.startTime,
+      endTime: event.endTime,
+      ...(event.updatedAt ? { updatedAt: event.updatedAt } : {}),
+      location: {
+        id: resolvedLoc.id,
+        name: resolvedLoc.name,
+        countryCode: resolvedLoc.countryCode,
+        county: resolvedLoc.county,
+        township: resolvedLoc.township ?? null,
+        lat: resolvedLoc.lat,
+        lon: resolvedLoc.lon,
+        cwaDataset3Day: cwaDataset ?? null,
+      },
+    });
+    syncedEvents.push({
+      id: event.id,
+      title: event.title,
+      startTime: event.startTime,
+      endTime: event.endTime,
+      locationName: resolvedLoc.name,
+    });
+  }
+
+  return {
+    snapshot: {
+      schemaVersion: 1,
+      syncedAt,
+      horizonDays: params.horizonDays,
+      overrideLocation: toScheduleLocationSnapshot(params.overrideLocation),
+      events: resolvedSnapshots,
+    },
+    syncedEvents,
+    skippedEvents,
   };
 }
 
@@ -644,6 +854,7 @@ function buildRemoteStatusCommand(paths: StandaloneRemotePaths): string {
       ? `if [ -f ${paths.udevRule} ]; then echo "AUTOSTART=1"; else echo "AUTOSTART=0"; fi`
       : 'echo "AUTOSTART=0"',
     `if [ -f ${paths.configFile} ]; then echo "HAS_CONFIG=1"; echo "CONFIG_B64=$(${b64Expr(paths.configFile)})"; else echo "HAS_CONFIG=0"; echo "CONFIG_B64="; fi`,
+    `if [ -f ${paths.scheduleFile} ]; then echo "HAS_SCHEDULE=1"; echo "SCHEDULE_B64=$(${b64Expr(paths.scheduleFile)})"; else echo "HAS_SCHEDULE=0"; echo "SCHEDULE_B64="; fi`,
     `if [ -f ${paths.trialReportFile} ]; then echo "TRIAL_REPORT_B64=$(${b64Expr(paths.trialReportFile)})"; else echo "TRIAL_REPORT_B64="; fi`,
     `if [ -f ${paths.logFile} ]; then echo "LOGS_B64=$(${logsB64Expr})"; else echo "LOGS_B64="; fi`,
     'echo "REINK_STATUS_END=1"',
@@ -1325,6 +1536,55 @@ export class StandaloneDeployService {
       }
     }
 
+    const nowDate = this.now();
+    const nowMs = nowDate.getTime();
+    let scheduleSynced = false;
+    let scheduleSyncedAt: string | undefined;
+    let scheduleOverrideLocationName: string | undefined;
+    let scheduleEventCount: number | undefined;
+    let scheduleUpcomingEventCount: number | undefined;
+
+    if (parseOptionalFlag(kv.HAS_SCHEDULE) === true && kv.SCHEDULE_B64) {
+      try {
+        const parsedSched = JSON.parse(
+          Buffer.from(kv.SCHEDULE_B64, 'base64').toString('utf8'),
+        ) as {
+          syncedAt?: unknown;
+          overrideLocation?: { name?: unknown };
+          defaultLocation?: { name?: unknown };
+          events?: Array<{ startTime?: unknown; endTime?: unknown }>;
+        };
+        scheduleSynced = true;
+        if (typeof parsedSched.syncedAt === 'string' && parsedSched.syncedAt.trim()) {
+          scheduleSyncedAt = parsedSched.syncedAt.trim();
+        }
+        const overrideName =
+          typeof parsedSched.overrideLocation?.name === 'string' &&
+          parsedSched.overrideLocation.name.trim()
+            ? parsedSched.overrideLocation.name.trim()
+            : typeof parsedSched.defaultLocation?.name === 'string' &&
+                parsedSched.defaultLocation.name.trim()
+              ? parsedSched.defaultLocation.name.trim()
+              : undefined;
+        if (overrideName) {
+          scheduleOverrideLocationName = overrideName;
+        }
+        if (Array.isArray(parsedSched.events)) {
+          scheduleEventCount = parsedSched.events.length;
+          scheduleUpcomingEventCount = parsedSched.events.filter((evt) => {
+            if (typeof evt?.startTime !== 'string' || typeof evt?.endTime !== 'string') {
+              return false;
+            }
+            const s = Date.parse(evt.startTime);
+            const e = Date.parse(evt.endTime);
+            return !Number.isNaN(s) && !Number.isNaN(e) && s < e && e > nowMs;
+          }).length;
+        }
+      } catch {
+        // Ignore malformed remote schedule.json
+      }
+    }
+
     return StandaloneDeviceStateResponseSchema.parse({
       ok: true,
       deviceId: ctx.device.id,
@@ -1340,9 +1600,144 @@ export class StandaloneDeployService {
       ...(configuredLocationName ? { configuredLocationName } : {}),
       ...(configuredOrientation ? { configuredOrientation } : {}),
       cwaKeyConfiguredOnServer: this.serverCwaApiKey().trim().length > 0,
+      scheduleSynced,
+      ...(scheduleSyncedAt ? { scheduleSyncedAt } : {}),
+      ...(scheduleOverrideLocationName ? { scheduleOverrideLocationName } : {}),
+      ...(scheduleEventCount !== undefined ? { scheduleEventCount } : {}),
+      ...(scheduleUpcomingEventCount !== undefined ? { scheduleUpcomingEventCount } : {}),
       ...(trialReport ? { trialReport } : {}),
       recentLogs,
-      checkedAt: formatTaipeiIsoTimestamp(this.now()),
+      checkedAt: formatTaipeiIsoTimestamp(nowDate),
+    });
+  }
+
+  private isLikelySleepSshError(error: unknown): boolean {
+    const msg = error instanceof Error ? error.message : String(error);
+    return /timed out|timeout|operation timed out|no route to host|host is down|connection refused|connection reset|exit 255/i.test(
+      msg,
+    );
+  }
+
+  /**
+   * 將系統最新主要預設地點與未來 N 天預解析行程原子推送至裝置端 `schedule.json`，
+   * 絕不觸碰含 CWA_API_KEY 的 `config.json`；若 Standalone daemon 執行中，自動發送 `SIGHUP` 觸發即時熱重載（ADR-013）。
+   */
+  async syncSchedule(
+    ctx: StandaloneOperationContext,
+    rawRequest: Partial<StandaloneSyncScheduleRequest> = {},
+  ): Promise<StandaloneSyncScheduleResponse> {
+    const paths = getStandaloneRemotePaths(ctx.device.driver);
+    const horizonDays = rawRequest.horizonDays ?? 14;
+    const maxEvents = rawRequest.maxEvents ?? 60;
+    const triggerReload = rawRequest.triggerReload ?? true;
+
+    const resolvedLocation = resolveStandaloneLocation({
+      locationId: rawRequest.overrideLocationId,
+      primaryDefaultLocation: ctx.primaryDefaultLocation,
+      deviceLocationId: ctx.primaryDefaultLocation ? undefined : ctx.device.locationId,
+    });
+    if ('error' in resolvedLocation) {
+      throw new EinkControlError('EINK_INVALID_CONFIG', resolvedLocation.error, {
+        host: ctx.host,
+        deviceId: ctx.device.id,
+      });
+    }
+
+    const nowDate = this.now();
+    const horizonEndDate = new Date(nowDate.getTime() + horizonDays * 24 * 60 * 60 * 1000);
+    const nowIso = formatTaipeiIsoTimestamp(nowDate);
+    const horizonEndIso = formatTaipeiIsoTimestamp(horizonEndDate);
+
+    const rawEvents = ctx.listScheduleEvents
+      ? ctx.listScheduleEvents({ startTime: nowIso, endTime: horizonEndIso })
+      : [];
+
+    const { snapshot, syncedEvents, skippedEvents } = buildScheduleSyncSnapshot({
+      overrideLocation: resolvedLocation,
+      scheduleEvents: rawEvents,
+      defaultLocations: ctx.defaultLocations,
+      now: nowDate,
+      horizonDays,
+      maxEvents,
+    });
+
+    const scheduleJson = `${JSON.stringify(snapshot, null, 2)}\n`;
+    const tmpSched = `${paths.scheduleFile}.tmp`;
+    const pushCmd = [
+      `mkdir -p ${paths.configDir} && cat > ${tmpSched} && (chmod 600 ${tmpSched} 2>/dev/null || true) && mv -f ${tmpSched} ${paths.scheduleFile} && sync`,
+      `SPID=$(pidof reink-standalone 2>/dev/null | awk '{print $1}')`,
+      `if [ -z "$SPID" ] && [ -f ${paths.pidFile} ]; then CPID=$(cat ${paths.pidFile} 2>/dev/null); if [ -n "$CPID" ] && [ -d "/proc/$CPID" ]; then SPID="$CPID"; fi; fi`,
+      'if [ -n "$SPID" ]; then',
+      '  echo "DAEMON_RUNNING=1"',
+      ...(triggerReload
+        ? [
+            '  if kill -HUP "$SPID" 2>/dev/null; then echo "SIGHUP_SENT=1"; else echo "SIGHUP_SENT=0"; fi',
+          ]
+        : ['  echo "SIGHUP_SENT=0"']),
+      'else',
+      '  echo "DAEMON_RUNNING=0"',
+      '  echo "SIGHUP_SENT=0"',
+      'fi',
+    ].join('\n');
+
+    let sshResult: EinkSshExecResult;
+    try {
+      sshResult = await ctx.execSsh(ctx.host, pushCmd, Buffer.from(scheduleJson, 'utf8'));
+    } catch (error) {
+      if (this.isLikelySleepSshError(error)) {
+        const rawMsg = error instanceof Error ? error.message : String(error);
+        throw new EinkControlError(
+          'EINK_SSH_ERROR',
+          `無法連線至「${ctx.host}」：裝置目前可能處於深度休眠，請插上 USB 等待約 10 秒喚醒連網後重試。（${rawMsg}）`,
+          { host: ctx.host, deviceId: ctx.device.id, cause: error },
+        );
+      }
+      throw error;
+    }
+
+    const kv = parseKeyValueLines(sshResult.stdout);
+    const daemonRunning = parseOptionalFlag(kv.DAEMON_RUNNING) === true;
+    const sighupSent = parseOptionalFlag(kv.SIGHUP_SENT) === true;
+
+    const eventSummary =
+      syncedEvents.length > 0
+        ? `未來 ${horizonDays} 天 ${syncedEvents.length} 筆行程`
+        : `未來 ${horizonDays} 天無行程（純預設地區）`;
+    const reloadSummary = sighupSent
+      ? '並已通知裝置即時熱重載重刷畫面'
+      : daemonRunning
+        ? '已寫入裝置（未發送 SIGHUP，將於下輪喚醒自動套用）'
+        : '已寫入裝置（目前未啟動 Standalone，下次啟動後自動生效）';
+    const skippedNote =
+      skippedEvents.length > 0 ? `；另有 ${skippedEvents.length} 筆無法解析行程已跳過` : '';
+
+    return StandaloneSyncScheduleResponseSchema.parse({
+      ok: true,
+      deviceId: ctx.device.id,
+      driver: ctx.device.driver,
+      platform: paths.platform,
+      host: ctx.host,
+      remoteScheduleFile: paths.scheduleFile,
+      syncedAt: snapshot.syncedAt,
+      horizonDays,
+      overrideLocation: {
+        id: resolvedLocation.id,
+        name: resolvedLocation.name,
+        county: resolvedLocation.county,
+        ...(resolvedLocation.township ? { township: resolvedLocation.township } : {}),
+        countryCode: resolvedLocation.countryCode,
+        lat: resolvedLocation.lat,
+        lon: resolvedLocation.lon,
+        ...(resolvedLocation.cwaDataset3Day
+          ? { cwaDataset3Day: resolvedLocation.cwaDataset3Day }
+          : {}),
+      },
+      syncedEventCount: syncedEvents.length,
+      syncedEvents,
+      skippedEvents,
+      daemonRunning,
+      sighupSent,
+      message: `已同步：預設地區「${resolvedLocation.name}」＋${eventSummary}，${reloadSummary}${skippedNote}。`,
     });
   }
 
@@ -1408,6 +1803,8 @@ export class StandaloneDeployService {
       : false;
     const skipPreflight = rawRequest.skipPreflight ?? false;
     const touchDevice = sanitizeTouchDevice(rawRequest.touchDevice);
+    const syncScheduleOnDeploy = rawRequest.syncScheduleOnDeploy ?? true;
+    const scheduleHorizonDays = rawRequest.scheduleHorizonDays ?? 14;
 
     const trialMaxCycles = rawRequest.trialMaxCycles ?? 2;
     const trialMaxDurationSeconds = rawRequest.trialMaxDurationSeconds ?? 600;
@@ -1595,6 +1992,48 @@ export class StandaloneDeployService {
       detail: `平台：${paths.displayName}｜地區：${resolvedLocation.name}｜方向：${orientation}｜來源：${configPayload.providers.cwa.enabled ? 'CWA + Open-Meteo' : '純 Open-Meteo (零金鑰)'}`,
     });
 
+    // 6.5 寫入初始 schedule.json（ADR-013：預設開啟，與 config.json 隔離）
+    if (syncScheduleOnDeploy) {
+      const nowDate = this.now();
+      const horizonEndDate = new Date(
+        nowDate.getTime() + scheduleHorizonDays * 24 * 60 * 60 * 1000,
+      );
+      const rawEvents = ctx.listScheduleEvents
+        ? ctx.listScheduleEvents({
+            startTime: formatTaipeiIsoTimestamp(nowDate),
+            endTime: formatTaipeiIsoTimestamp(horizonEndDate),
+          })
+        : [];
+      const { snapshot, syncedEvents, skippedEvents } = buildScheduleSyncSnapshot({
+        overrideLocation: resolvedLocation,
+        scheduleEvents: rawEvents,
+        defaultLocations: ctx.defaultLocations,
+        now: nowDate,
+        horizonDays: scheduleHorizonDays,
+        maxEvents: 60,
+      });
+      const scheduleJson = `${JSON.stringify(snapshot, null, 2)}\n`;
+      const tmpSched = `${paths.scheduleFile}.tmp`;
+      await ctx.execSsh(
+        ctx.host,
+        `mkdir -p ${paths.configDir} && cat > ${tmpSched} && (chmod 600 ${tmpSched} 2>/dev/null || true) && mv -f ${tmpSched} ${paths.scheduleFile} && sync`,
+        Buffer.from(scheduleJson, 'utf8'),
+      );
+      steps.push({
+        id: 'sync-schedule',
+        label: '同步初始地點與行程快照 (schedule.json)',
+        status: 'ok',
+        detail: `預設地區：${resolvedLocation.name}｜未來 ${scheduleHorizonDays} 天已同步 ${syncedEvents.length} 筆行程${skippedEvents.length > 0 ? `（略過 ${skippedEvents.length} 筆無法解析）` : ''}`,
+      });
+    } else {
+      steps.push({
+        id: 'sync-schedule',
+        label: '同步初始地點與行程快照 (schedule.json)',
+        status: 'skipped',
+        detail: '已依設定略過初始行程同步',
+      });
+    }
+
     // 7. 佈署後遠端自檢（Smoke Check：於裝置端實際執行 --check-config）
     try {
       const smokeRes = await ctx.execSsh(
@@ -1766,20 +2205,21 @@ export class StandaloneDeployService {
             '  lipc-set-prop com.lab126.powerd preventScreenSaver 0 2>/dev/null || true',
             '  lipc-set-prop com.lab126.powerd disableScreenOff 0 2>/dev/null || true',
             '  if ! initctl status lab126_gui 2>/dev/null | grep -q "running"; then initctl start lab126_gui 2>/dev/null || true; fi',
-            `  rm -f ${paths.configFile}`,
-            '  echo \'{"ok":true,"autostartRemoved":false,"udevRuleRemoved":false,"cwaApiKeyWiped":true,"uiRestored":true,"nickelRestored":true,"fallback":true}\'',
+            `  rm -f ${paths.configFile} ${paths.scheduleFile}`,
+            '  echo \'{"ok":true,"autostartRemoved":false,"udevRuleRemoved":false,"cwaApiKeyWiped":true,"scheduleRemoved":true,"uiRestored":true,"nickelRestored":true,"fallback":true}\'',
           ]
         : [
             `  rm -f ${paths.udevRule} ${paths.restoreFlag} ${paths.stopFile} ${paths.pidFile}`,
             '  echo 0 > /sys/class/rtc/rtc0/wakealarm 2>/dev/null || true',
-            `  rm -f ${paths.configFile}`,
-            '  echo \'{"ok":true,"autostartRemoved":true,"udevRuleRemoved":true,"cwaApiKeyWiped":true,"uiRestored":false,"nickelRestored":false,"fallback":true}\'',
+            `  rm -f ${paths.configFile} ${paths.scheduleFile}`,
+            '  echo \'{"ok":true,"autostartRemoved":true,"udevRuleRemoved":true,"cwaApiKeyWiped":true,"scheduleRemoved":true,"uiRestored":false,"nickelRestored":false,"fallback":true}\'',
           ];
 
     const restoreCmd = [
       'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"',
       `if [ -x ${paths.binary} ]; then`,
       `  ${paths.binary} --config ${paths.configFile} --restore --reason ${reason}${wipeConfig ? ' --wipe-config' : ''} --json`,
+      `  rm -f ${paths.scheduleFile} 2>/dev/null || true`,
       'else',
       ...fallbackLines,
       'fi',
@@ -1789,6 +2229,7 @@ export class StandaloneDeployService {
 
     let autostartRemoved = paths.supportsAutostart;
     let apiKeyWiped = true;
+    let scheduleRemoved = true;
     let hotRestored = true;
     let usedFallback = false;
 
@@ -1798,12 +2239,14 @@ export class StandaloneDeployService {
         autostartRemoved?: boolean;
         udevRuleRemoved?: boolean;
         cwaApiKeyWiped?: boolean;
+        scheduleRemoved?: boolean;
         uiRestored?: boolean;
         nickelRestored?: boolean;
         fallback?: boolean;
       };
       autostartRemoved = parsed.autostartRemoved ?? parsed.udevRuleRemoved ?? paths.supportsAutostart;
       apiKeyWiped = parsed.cwaApiKeyWiped ?? true;
+      scheduleRemoved = parsed.scheduleRemoved ?? true;
       hotRestored = parsed.uiRestored ?? parsed.nickelRestored ?? true;
       usedFallback = parsed.fallback === true;
     } catch {
@@ -1812,8 +2255,8 @@ export class StandaloneDeployService {
 
     const message =
       paths.platform === 'kindle'
-        ? `已透過 SSH 執行安全還原（${ctx.host}）：${wipeConfig ? '已刪除設定檔與金鑰' : '已抹除 CWA_API_KEY'}，Kindle 原生介面（lab126_gui）與 Wi-Fi 約 30–60 秒內自動恢復。`
-        : `已透過 SSH 執行安全還原（${ctx.host}）：已停用開機自啟、${wipeConfig ? '已刪除設定檔與金鑰' : '已抹除 CWA_API_KEY'}，Kobo 原生閱讀介面與 Wi-Fi 約 6–18 秒內自動恢復。`;
+        ? `已透過 SSH 執行安全還原（${ctx.host}）：${wipeConfig ? '已刪除設定檔與金鑰' : '已抹除 CWA_API_KEY'}並清除行程快照，Kindle 原生介面（lab126_gui）與 Wi-Fi 約 30–60 秒內自動恢復。`
+        : `已透過 SSH 執行安全還原（${ctx.host}）：已停用開機自啟、${wipeConfig ? '已刪除設定檔與金鑰' : '已抹除 CWA_API_KEY'}並清除行程快照，Kobo 原生閱讀介面與 Wi-Fi 約 6–18 秒內自動恢復。`;
 
     return StandaloneRestoreResponseSchema.parse({
       ok: true,
@@ -1822,6 +2265,7 @@ export class StandaloneDeployService {
       host: ctx.host,
       autostartRemoved,
       apiKeyWiped,
+      scheduleRemoved,
       configDeleted: wipeConfig || usedFallback,
       hotRestored,
       message,

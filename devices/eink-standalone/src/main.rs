@@ -4,7 +4,7 @@ use std::process;
 use std::time::Instant;
 
 use chrono::Utc;
-use reink_standalone::config::{DevicePlatform, StandaloneConfig};
+use reink_standalone::config::{DevicePlatform, ScheduleSyncSnapshot, StandaloneConfig};
 use reink_standalone::daemon::{
     BootGuardOutcome, BootGuardRunOptions, DaemonOptions, fetch_and_synthesize_forecast,
     run_boot_guard, run_daemon,
@@ -561,6 +561,7 @@ fn run() -> Result<(), String> {
                 "udevRuleRemoved": report.autostart_removed,
                 "autostartRemoved": report.autostart_removed,
                 "cwaApiKeyWiped": report.cwa_api_key_wiped,
+                "scheduleRemoved": report.schedule_removed,
                 "restoreFlagRemoved": report.restore_flag_removed,
                 "nickelRestored": report.ui_restored,
                 "uiRestored": report.ui_restored,
@@ -571,11 +572,12 @@ fn run() -> Result<(), String> {
             );
         } else {
             println!(
-                "Safe restore complete (platform={}, reason={}, autostartRemoved={}, keyWiped={}, flagRemoved={}, uiRestored={})",
+                "Safe restore complete (platform={}, reason={}, autostartRemoved={}, keyWiped={}, scheduleRemoved={}, flagRemoved={}, uiRestored={})",
                 report.platform.as_str(),
                 report.reason,
                 report.autostart_removed,
                 report.cwa_api_key_wiped,
+                report.schedule_removed,
                 report.restore_flag_removed,
                 report.ui_restored
             );
@@ -790,6 +792,31 @@ fn run() -> Result<(), String> {
                 config.providers.cwa.enabled && config.effective_cwa_api_key().is_some();
             let font_paths = effective_font_paths(&args, &config);
             let font_status = load_fonts(&font_paths);
+            let effective_schedule_path = config.effective_schedule_file();
+            let schedule_exists = effective_schedule_path.exists();
+            let schedule_load = ScheduleSyncSnapshot::load_from_path(&effective_schedule_path);
+            let now_ms = now.timestamp_millis();
+            let (
+                schedule_ok,
+                schedule_error,
+                schedule_synced_at,
+                schedule_horizon_days,
+                schedule_override_loc,
+                schedule_event_count,
+                schedule_upcoming_count,
+            ) = match &schedule_load {
+                Ok(Some(snap)) => (
+                    true,
+                    None,
+                    Some(snap.synced_at.clone()),
+                    snap.horizon_days,
+                    snap.override_location.as_ref().map(|l| l.name.clone()),
+                    Some(snap.events.len()),
+                    Some(snap.count_upcoming(now_ms)),
+                ),
+                Ok(None) => (true, None, None, None, None, None, None),
+                Err(err) => (false, Some(err.clone()), None, None, None, None, None),
+            };
             if args.json_output {
                 let payload = serde_json::json!({
                     "ok": true,
@@ -805,7 +832,15 @@ fn run() -> Result<(), String> {
                     "nextSleep": sleep_plan,
                     "sync": {
                         "reloadOnConfigChange": config.sync.reload_on_config_change,
-                        "scheduleFile": config.sync.schedule_file,
+                        "scheduleFile": effective_schedule_path.display().to_string(),
+                        "scheduleExists": schedule_exists,
+                        "scheduleOk": schedule_ok,
+                        "scheduleError": schedule_error,
+                        "scheduleSyncedAt": schedule_synced_at,
+                        "scheduleHorizonDays": schedule_horizon_days,
+                        "scheduleOverrideLocation": schedule_override_loc,
+                        "scheduleEventCount": schedule_event_count,
+                        "scheduleUpcomingEventCount": schedule_upcoming_count,
                     },
                     "bootGuard": {
                         "countdownSeconds": config.boot_guard.countdown_seconds,
@@ -836,6 +871,25 @@ fn run() -> Result<(), String> {
                     config.providers.open_meteo.model,
                     if cwa_active { "active" } else { "disabled/no-key" }
                 );
+                match &schedule_load {
+                    Ok(Some(snap)) => println!(
+                        "Schedule: {} (syncedAt={}, override={:?}, events={}, upcoming={})",
+                        effective_schedule_path.display(),
+                        snap.synced_at,
+                        snap.override_location.as_ref().map(|l| l.name.as_str()),
+                        snap.events.len(),
+                        snap.count_upcoming(now_ms)
+                    ),
+                    Ok(None) => println!(
+                        "Schedule: {} (not present; using config.json location)",
+                        effective_schedule_path.display()
+                    ),
+                    Err(err) => println!(
+                        "Schedule: WARNING ({}; {})",
+                        effective_schedule_path.display(),
+                        err
+                    ),
+                }
                 match font_status {
                     Ok(f) => println!(
                         "Fonts: OK ({} faces, families={:?})",

@@ -11,9 +11,10 @@ use crate::fbink::{
 };
 use crate::kindle::{
     DEFAULT_KINDLE_BINARY_PATH, DEFAULT_KINDLE_CONFIG_PATH, DEFAULT_KINDLE_FBINK_BIN,
-    DEFAULT_KINDLE_LOG_FILE, DEFAULT_KINDLE_RESTORE_FLAG, DEFAULT_KINDLE_STOP_FILE,
-    DEFAULT_KINDLE_TRIAL_REPORT_FILE, KindleWifiController, apply_kindle_frontlight,
-    is_kindle_gui_running, read_kindle_battery, restore_kindle_ui, stop_kindle_ui,
+    DEFAULT_KINDLE_LOG_FILE, DEFAULT_KINDLE_RESTORE_FLAG, DEFAULT_KINDLE_SCHEDULE_FILE,
+    DEFAULT_KINDLE_STOP_FILE, DEFAULT_KINDLE_TRIAL_REPORT_FILE, KindleWifiController,
+    apply_kindle_frontlight, is_kindle_gui_running, read_kindle_battery, restore_kindle_ui,
+    stop_kindle_ui,
 };
 use crate::kobo::{
     AgentLogger, DEFAULT_LOG_FILE, DEFAULT_PID_FILE, DEFAULT_STOP_FILE, WifiController,
@@ -25,6 +26,7 @@ use crate::kobo::{
 
 const SYS_POWER_STATE_PATH: &str = "/sys/power/state";
 const DEFAULT_KOBO_CONFIG_PATH: &str = "/mnt/onboard/.adds/reink-weather/config.json";
+const DEFAULT_KOBO_SCHEDULE_FILE: &str = "/mnt/onboard/.adds/reink-weather/schedule.json";
 const DEFAULT_KOBO_BINARY_PATH: &str = "/usr/local/reink-weather/bin/reink-standalone";
 const DEFAULT_KOBO_FBINK_BIN: &str = "/usr/bin/fbink";
 const DEFAULT_KOBO_RESTORE_FLAG: &str = "/mnt/onboard/.kobo/reink-restore";
@@ -33,6 +35,7 @@ const DEFAULT_KOBO_TRIAL_REPORT_FILE: &str = "/mnt/onboard/.adds/reink-weather/t
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlatformPaths {
     pub config_path: &'static str,
+    pub schedule_file: &'static str,
     pub binary_path: &'static str,
     pub fbink_bin: &'static str,
     pub log_file: &'static str,
@@ -45,6 +48,7 @@ pub fn default_paths_for_platform(platform: DevicePlatform) -> PlatformPaths {
     match platform {
         DevicePlatform::Kobo => PlatformPaths {
             config_path: DEFAULT_KOBO_CONFIG_PATH,
+            schedule_file: DEFAULT_KOBO_SCHEDULE_FILE,
             binary_path: DEFAULT_KOBO_BINARY_PATH,
             fbink_bin: DEFAULT_KOBO_FBINK_BIN,
             log_file: DEFAULT_LOG_FILE,
@@ -54,6 +58,7 @@ pub fn default_paths_for_platform(platform: DevicePlatform) -> PlatformPaths {
         },
         DevicePlatform::Kindle => PlatformPaths {
             config_path: DEFAULT_KINDLE_CONFIG_PATH,
+            schedule_file: DEFAULT_KINDLE_SCHEDULE_FILE,
             binary_path: DEFAULT_KINDLE_BINARY_PATH,
             fbink_bin: DEFAULT_KINDLE_FBINK_BIN,
             log_file: DEFAULT_KINDLE_LOG_FILE,
@@ -557,6 +562,7 @@ pub struct PlatformRestoreReport {
     pub reason: String,
     pub autostart_removed: bool,
     pub cwa_api_key_wiped: bool,
+    pub schedule_removed: bool,
     pub restore_flag_removed: bool,
     pub ui_restored: bool,
 }
@@ -616,6 +622,30 @@ pub fn perform_platform_safe_restore(
         }
     };
 
+    let schedule_path = config
+        .map(|c| c.effective_schedule_file())
+        .unwrap_or_else(|| PathBuf::from(defaults.schedule_file));
+    let schedule_removed = if schedule_path.exists() {
+        match fs::remove_file(&schedule_path) {
+            Ok(()) => {
+                logger.log(&format!(
+                    "schedule privacy scrub ({}): removed",
+                    schedule_path.display()
+                ));
+                true
+            }
+            Err(err) => {
+                logger.log(&format!(
+                    "WARNING: failed to remove schedule file \"{}\": {err}",
+                    schedule_path.display()
+                ));
+                false
+            }
+        }
+    } else {
+        false
+    };
+
     let restore_flag_removed = if Path::new(restore_flag_path).exists() {
         fs::remove_file(restore_flag_path).is_ok()
     } else {
@@ -646,7 +676,7 @@ pub fn perform_platform_safe_restore(
     };
 
     logger.log(&format!(
-        "=== SAFE RESTORE COMPLETE (platform={}, autostart_removed={autostart_removed}, key_wiped={cwa_api_key_wiped}, flag_removed={restore_flag_removed}, ui_restored={ui_restored}) ===",
+        "=== SAFE RESTORE COMPLETE (platform={}, autostart_removed={autostart_removed}, key_wiped={cwa_api_key_wiped}, schedule_removed={schedule_removed}, flag_removed={restore_flag_removed}, ui_restored={ui_restored}) ===",
         platform.as_str()
     ));
 
@@ -655,6 +685,7 @@ pub fn perform_platform_safe_restore(
         reason: reason.to_string(),
         autostart_removed,
         cwa_api_key_wiped,
+        schedule_removed,
         restore_flag_removed,
         ui_restored,
     }

@@ -1,9 +1,10 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::model::{LocationRef, SummaryMode};
+use crate::time_utils::parse_rfc3339_ms;
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 pub const SCHEDULE_SYNC_SCHEMA_VERSION: u32 = 1;
@@ -144,6 +145,15 @@ pub struct StandaloneLocationConfig {
 }
 
 impl StandaloneLocationConfig {
+    pub fn is_valid(&self) -> bool {
+        !self.id.trim().is_empty()
+            && !self.name.trim().is_empty()
+            && self.lat.is_finite()
+            && (-90.0..=90.0).contains(&self.lat)
+            && self.lon.is_finite()
+            && (-180.0..=180.0).contains(&self.lon)
+    }
+
     pub fn to_location_ref(&self) -> LocationRef {
         LocationRef {
             id: self.id.clone(),
@@ -358,13 +368,13 @@ impl Default for SyncConfig {
     }
 }
 
-/// Reserved schema for future USB-awake schedule snapshot (`schedule.json`).
-/// Allows server/console to push an updated default location (`overrideLocation`) + upcoming
+/// Synced offline schedule & override default location snapshot (`schedule.json`, ADR-013).
+/// Allows server/CLI to push an updated default location (`overrideLocation`) + upcoming
 /// events atomically without rewriting `config.json` (preserving `CWA_API_KEY` isolation).
 ///
-/// Effective location precedence (future resolver):
+/// Effective location precedence:
 /// 1. Active matching event in `events`
-/// 2. `overrideLocation` in `schedule.json` (when present)
+/// 2. `overrideLocation` in `schedule.json` (when present and valid)
 /// 3. Fallback `location` in `config.json`
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -372,6 +382,8 @@ pub struct ScheduleSyncSnapshot {
     #[serde(default = "default_schedule_sync_schema_version")]
     pub schema_version: u32,
     pub synced_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub horizon_days: Option<u32>,
     #[serde(
         default,
         alias = "defaultLocation",
@@ -382,7 +394,7 @@ pub struct ScheduleSyncSnapshot {
     pub events: Vec<ScheduleEventSnapshot>,
 }
 
-/// Reserved individual event entry inside `ScheduleSyncSnapshot`.
+/// Individual pre-resolved event entry inside `ScheduleSyncSnapshot`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleEventSnapshot {
@@ -390,7 +402,57 @@ pub struct ScheduleEventSnapshot {
     pub title: String,
     pub start_time: String,
     pub end_time: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
     pub location: StandaloneLocationConfig,
+}
+
+impl ScheduleSyncSnapshot {
+    /// Load and validate `schedule.json`.
+    /// - Returns `Ok(None)` when the file does not exist or is empty (silent fallback).
+    /// - Returns `Err(...)` when JSON is corrupted or `schemaVersion` is unsupported.
+    pub fn load_from_path(path: &Path) -> Result<Option<Self>, String> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        let content = fs::read_to_string(path)
+            .map_err(|err| format!("Failed to read schedule file \"{}\": {err}", path.display()))?;
+        if content.trim().is_empty() {
+            return Ok(None);
+        }
+        Self::parse_json(&content).map(Some)
+    }
+
+    pub fn parse_json(raw: &str) -> Result<Self, String> {
+        let snapshot: Self =
+            serde_json::from_str(raw).map_err(|err| format!("Invalid schedule JSON: {err}"))?;
+        if snapshot.schema_version != SCHEDULE_SYNC_SCHEMA_VERSION {
+            return Err(format!(
+                "Unsupported schedule schemaVersion: {} (expected {})",
+                snapshot.schema_version, SCHEDULE_SYNC_SCHEMA_VERSION
+            ));
+        }
+        Ok(snapshot)
+    }
+
+    /// Count valid events that have not yet ended as of `now_ms`.
+    pub fn count_upcoming(&self, now_ms: i64) -> usize {
+        self.events
+            .iter()
+            .filter(|evt| {
+                if !evt.location.is_valid() {
+                    return false;
+                }
+                match (
+                    parse_rfc3339_ms(&evt.start_time),
+                    parse_rfc3339_ms(&evt.end_time),
+                ) {
+                    (Ok(start), Ok(end)) => start < end && end > now_ms,
+                    _ => false,
+                }
+            })
+            .count()
+    }
 }
 
 impl StandaloneConfig {
@@ -419,6 +481,19 @@ impl StandaloneConfig {
             }
         }
         None
+    }
+
+    /// Resolve effective `schedule.json` path: explicit `sync.scheduleFile` takes precedence,
+    /// otherwise falls back to the platform default path for zero-migration backwards compatibility.
+    pub fn effective_schedule_file(&self) -> PathBuf {
+        if let Some(ref raw) = self.sync.schedule_file {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+        let defaults = crate::platform::default_paths_for_platform(self.device.effective_platform());
+        PathBuf::from(defaults.schedule_file)
     }
 
     pub fn validate(&self) -> Result<(), String> {

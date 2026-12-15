@@ -8,6 +8,7 @@ use crate::fbink::{
 use crate::kobo::{AgentLogger, is_termination_requested, run_best_effort, system_command};
 
 pub const DEFAULT_KINDLE_CONFIG_PATH: &str = "/var/local/reink-weather/config.json";
+pub const DEFAULT_KINDLE_SCHEDULE_FILE: &str = "/var/local/reink-weather/schedule.json";
 pub const DEFAULT_KINDLE_BINARY_PATH: &str = "/var/local/reink-weather/bin/reink-standalone";
 pub const DEFAULT_KINDLE_FBINK_BIN: &str = "/var/local/kmc/kindlehf/bin/fbink";
 pub const DEFAULT_KINDLE_LOG_FILE: &str = "/mnt/us/reink-weather/standalone.log";

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::Deserialize;
 
 use crate::config::{CwaConfig, StandaloneLocationConfig, redact_secret};
-use crate::http::HttpClient;
+use crate::http::JsonFetcher;
 use crate::model::{
     ForecastExtras, LocationRef, NormalizedForecastSlot, PrecipitationInfo, TemperatureRange,
     WeatherCondition,
@@ -506,52 +506,152 @@ pub fn parse_cwa_township_3day_forecast(
     Ok(slots)
 }
 
-pub fn fetch_cwa_forecast(
-    http: &HttpClient,
-    location_cfg: &StandaloneLocationConfig,
-    cwa_cfg: &CwaConfig,
-    api_key: &str,
-    fetched_at: &str,
-) -> Result<Vec<NormalizedForecastSlot>, String> {
-    let base = cwa_cfg.base_url.trim_end_matches('/');
-    let location_ref = location_cfg.to_location_ref();
-    let trimmed_township = location_cfg
+/// Per-cycle in-memory cache for raw CWA JSON datasets (`F-D0047-*` & `F-C0032-001`).
+/// Avoids downloading the same county dataset multiple times when a single cycle
+/// covers multiple townships in the same county (ADR-013 §4.2).
+#[derive(Debug, Default)]
+pub struct CwaDatasetCache {
+    entries: HashMap<String, serde_json::Value>,
+}
+
+impl CwaDatasetCache {
+    pub fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn get(&self, key: &str) -> Option<&serde_json::Value> {
+        self.entries.get(key)
+    }
+
+    pub fn insert(&mut self, key: String, value: serde_json::Value) {
+        self.entries.insert(key, value);
+    }
+}
+
+/// Determine the CWA dataset ID that will be queried for a Taiwan location.
+pub fn resolve_cwa_dataset_id<'a>(
+    location_cfg: &'a StandaloneLocationConfig,
+    cwa_cfg: &'a CwaConfig,
+) -> (&'a str, bool) {
+    let has_township = location_cfg
         .township
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let trimmed_dataset = location_cfg
+        .is_some_and(|s| !s.is_empty());
+    let dataset_3d = location_cfg
         .cwa_dataset_3_day
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    if let (Some(township), Some(dataset_id)) = (trimmed_township, trimmed_dataset) {
+    if let (true, Some(ds)) = (has_township, dataset_3d) {
+        (ds, true)
+    } else {
+        let fallback = if cwa_cfg.fallback_dataset_36h.trim().is_empty() {
+            "F-C0032-001"
+        } else {
+            cwa_cfg.fallback_dataset_36h.trim()
+        };
+        (fallback, false)
+    }
+}
+
+pub fn fetch_cwa_forecast(
+    http: &dyn JsonFetcher,
+    location_cfg: &StandaloneLocationConfig,
+    cwa_cfg: &CwaConfig,
+    api_key: &str,
+    fetched_at: &str,
+) -> Result<Vec<NormalizedForecastSlot>, String> {
+    let mut cache = CwaDatasetCache::new();
+    fetch_cwa_forecast_cached(http, location_cfg, cwa_cfg, api_key, fetched_at, &mut cache, false)
+}
+
+/// Fetch CWA forecast for a Taiwan location using an optional per-cycle dataset cache.
+/// When `shared_dataset` is true (multiple locations in this cycle share the same CWA dataset),
+/// queries the full county/nation dataset without `LocationName` filtering once and caches it
+/// under `dataset_id` so subsequent locations parse directly from memory with zero extra HTTP calls.
+pub fn fetch_cwa_forecast_cached(
+    http: &dyn JsonFetcher,
+    location_cfg: &StandaloneLocationConfig,
+    cwa_cfg: &CwaConfig,
+    api_key: &str,
+    fetched_at: &str,
+    cache: &mut CwaDatasetCache,
+    shared_dataset: bool,
+) -> Result<Vec<NormalizedForecastSlot>, String> {
+    let base = cwa_cfg.base_url.trim_end_matches('/');
+    let location_ref = location_cfg.to_location_ref();
+    let (dataset_id, is_township_3day) = resolve_cwa_dataset_id(location_cfg, cwa_cfg);
+
+    if is_township_3day {
+        let township = location_cfg
+            .township
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("");
         let canonical_township = normalize_taiwan_name(township);
-        let url = format!(
-            "{base}/{}?format=JSON&LocationName={}",
-            urlencoding::encode(dataset_id),
-            urlencoding::encode(&canonical_township)
-        );
+        let cache_key = if shared_dataset {
+            dataset_id.to_string()
+        } else {
+            format!("{dataset_id}:{canonical_township}")
+        };
+
+        if let Some(cached_json) = cache.get(&cache_key).or_else(|| cache.get(dataset_id)) {
+            return parse_cwa_township_3day_forecast(cached_json, &location_ref, fetched_at);
+        }
+
+        let url = if shared_dataset {
+            format!("{base}/{}?format=JSON", urlencoding::encode(dataset_id))
+        } else {
+            format!(
+                "{base}/{}?format=JSON&LocationName={}",
+                urlencoding::encode(dataset_id),
+                urlencoding::encode(&canonical_township)
+            )
+        };
         let raw_json = http
             .get_json(&url, &[("Authorization", api_key)])
             .map_err(|err| redact_secret(&err, api_key))?;
-        return parse_cwa_township_3day_forecast(&raw_json, &location_ref, fetched_at);
+        let parsed = parse_cwa_township_3day_forecast(&raw_json, &location_ref, fetched_at)?;
+        cache.insert(cache_key, raw_json);
+        return Ok(parsed);
     }
 
     let canonical_county = normalize_taiwan_name(&location_cfg.county);
-    let dataset_id = if cwa_cfg.fallback_dataset_36h.trim().is_empty() {
-        "F-C0032-001"
+    let cache_key = if shared_dataset {
+        dataset_id.to_string()
     } else {
-        cwa_cfg.fallback_dataset_36h.trim()
+        format!("{dataset_id}:{canonical_county}")
     };
-    let url = format!(
-        "{base}/{}?format=JSON&locationName={}",
-        urlencoding::encode(dataset_id),
-        urlencoding::encode(&canonical_county)
-    );
+
+    if let Some(cached_json) = cache.get(&cache_key).or_else(|| cache.get(dataset_id)) {
+        return parse_cwa_36h_forecast(cached_json, &location_ref, fetched_at);
+    }
+
+    let url = if shared_dataset {
+        format!("{base}/{}?format=JSON", urlencoding::encode(dataset_id))
+    } else {
+        format!(
+            "{base}/{}?format=JSON&locationName={}",
+            urlencoding::encode(dataset_id),
+            urlencoding::encode(&canonical_county)
+        )
+    };
     let raw_json = http
         .get_json(&url, &[("Authorization", api_key)])
         .map_err(|err| redact_secret(&err, api_key))?;
-    parse_cwa_36h_forecast(&raw_json, &location_ref, fetched_at)
+    let parsed = parse_cwa_36h_forecast(&raw_json, &location_ref, fetched_at)?;
+    cache.insert(cache_key, raw_json);
+    Ok(parsed)
 }

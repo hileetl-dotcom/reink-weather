@@ -10,5 +10,6 @@ pub mod platform;
 pub mod providers;
 pub mod render;
 pub mod schedule;
+pub mod schedule_resolver;
 pub mod synthesis;
 pub mod time_utils;

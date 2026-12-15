@@ -29,6 +29,7 @@ import {
   StandaloneDeviceStateResponseSchema,
   StandalonePreflightResponseSchema,
   StandaloneRestoreResponseSchema,
+  StandaloneSyncScheduleResponseSchema,
   SynthesizedForecastResponseSchema,
   type CreateDefaultLocationRequest,
   type CreateEinkDeviceRequest,
@@ -77,6 +78,8 @@ import {
   type StandalonePreflightResponse,
   type StandaloneRestoreRequest,
   type StandaloneRestoreResponse,
+  type StandaloneSyncScheduleRequest,
+  type StandaloneSyncScheduleResponse,
   type SynthesizedForecastResponse,
   type UpdateDefaultLocationRequest,
   type UpdateEinkDeviceRequest,
@@ -688,6 +691,22 @@ export async function restoreEinkDeviceStandalone(
     fetchImpl,
     `/api/eink/devices/${encodeURIComponent(id)}/standalone/restore`,
     StandaloneRestoreResponseSchema,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function syncEinkDeviceStandaloneSchedule(
+  id: string,
+  input: Partial<StandaloneSyncScheduleRequest> = {},
+  fetchImpl: typeof fetch = fetch,
+): Promise<StandaloneSyncScheduleResponse> {
+  return requestJson(
+    fetchImpl,
+    `/api/eink/devices/${encodeURIComponent(id)}/standalone/sync-schedule`,
+    StandaloneSyncScheduleResponseSchema,
     {
       method: 'POST',
       body: JSON.stringify(input),

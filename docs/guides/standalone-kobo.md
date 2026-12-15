@@ -21,9 +21,10 @@
 - **（Kobo 進階選配）非侵入式 `udev` 冷開機自啟與 30 秒抗幽靈觸控緩衝頁**：
   - 僅在 Kobo 顯式勾選「冷開機自動接管」或傳入 `--autostart` 時安裝 `/etc/udev/rules.d/99-reink-standalone.rules`（**零修改 `/etc/init.d/rcS`**）；若尚未通過安全試驗，MUI 後台會要求二次確認。
   - 僅於冷開機時顯示 30 秒緩衝畫面，需於退出鈕內以同一接觸點**持續長按滿 3 秒**才觸發退出，過濾幽靈觸控短脈衝與飄移雜訊。
-- **USB 插電自動喚醒與一鍵安全還原**：
-  - 純電池深度休眠中插上 USB 線，約 10 秒自動喚醒並重連 Wi-Fi（維持喚醒不睡回 `mem`），方便透過後台或 SSH 檢視狀態或還原；拔線後自動斷網睡回休眠。
-  - 執行「安全還原（Restore）」時，會自動停用背景程式、移除自啟（Kobo）、**原子性抹除 `CWA_API_KEY`**，並恢復原廠介面（Kobo 約 6–18 秒熱恢復 `nickel`；Kindle 約 30–60 秒重啟 `lab126_gui`）。
+- **USB 插電自動喚醒、行程熱同步（ADR-013）與一鍵安全還原**：
+  - 純電池深度休眠中插上 USB 線，約 10 秒自動喚醒並重連 Wi-Fi（維持喚醒不睡回 `mem`）；可一鍵從本機 SQLite 推送最新預設地區與未來 14 天跨區行程至獨立 `schedule.json`（不觸碰含 `CWA_API_KEY` 之 `config.json`），並以 `SIGHUP` 於 2 秒內熱重載刷出跨區標題與行程徽章；拔線後自動斷網睡回休眠。
+  - 裝置端內建兩項省電護欄：單輪顯示視窗最多抓取 **4 個不重複地點**（超出之較晚行程降級回退預設地區並記錄 `SCHEDULE_CAP`），且**同縣市 CWA `F-D0047`（及 `F-C0032-001`）單輪記憶體快取**，避免跨區重複下載。
+  - 執行「安全還原（Restore）」時，會自動停用背景程式、移除自啟（Kobo）、**原子性抹除 `CWA_API_KEY` 並刪除 `schedule.json`**，再恢復原廠介面（Kobo 約 6–18 秒熱恢復 `nickel`；Kindle 約 30–60 秒重啟 `lab126_gui`）。
 
 <p align="center">
   <img src="../assets/standalone-boot-guard-preview.png" alt="Kobo Standalone 冷開機 30 秒安全緩衝畫面預覽（倒數 25 秒）" width="720" />
@@ -97,7 +98,22 @@ pnpm standalone:deploy -- --driver kindle --host kindle-usb --lat 35.6812 --lon 
 
 啟動完成並確認螢幕刷出天氣畫面後，**直接拔除 USB 線**即可進入純電池 RTC 深度休眠長期獨立運作。
 
-### 步驟三（可選）：安全試驗模式與 Kobo 進階冷開機自啟
+### 步驟三：日常同步預設地點與未來行程（Schedule Sync · ADR-013）
+
+變更後台「主要預設地區」或新增／修改未來跨區行程後，不需重新佈署也不會觸碰 `config.json` 金鑰：
+
+1. 若裝置正處於純電池深度休眠，插上 USB 線等待約 10 秒自動喚醒並連回 Wi-Fi。
+2. 執行 CLI 一鍵同步（自動讀取本機 SQLite 主要預設地區與未來 14 天行程並送出 `SIGHUP` 即時重刷），或於 MUI 後台 Standalone 卡片點選 **「同步最新地點與行程」**：
+   ```bash
+   # Kobo（預設同步未來 14 天，上限 60 筆）
+   pnpm standalone:sync-schedule -- --host kobo
+
+   # Kindle Paperwhite 5（可自訂 --days 7|14|30 或 --location <id>）
+   pnpm standalone:sync-schedule -- --driver kindle --host kindle-usb --days 14
+   ```
+3. 確認電子紙螢幕已即時熱重載顯示最新地區／跨區行程徽章後，拔除 USB 線即可恢復純電池 RTC 深度休眠。
+
+### 步驟四（可選）：安全試驗模式與 Kobo 進階冷開機自啟
 
 - **2 輪自動還原快速驗測（雙平台皆可用）**：
   ```bash
@@ -110,9 +126,9 @@ pnpm standalone:deploy -- --driver kindle --host kindle-usb --lat 35.6812 --lon 
   ```
   > Kindle 採「安全常駐」設計、嚴禁寫入唯讀 rootfs，若對 Kindle 傳入 `--autostart` 將被拒絕。
 
-### 步驟四：安全還原回原廠閱讀介面
+### 步驟五：安全還原回原廠閱讀介面
 
-隨時可透過以下任一方式還原（皆會停止背景程式、移除自啟、抹除 `CWA_API_KEY` 並恢復原生介面）：
+隨時可透過以下任一方式還原（皆會停止背景程式、移除自啟、抹除 `CWA_API_KEY`、刪除 `schedule.json` 並恢復原生介面）：
 
 1. **物理逃生門（安全常駐模式最直覺）**：長按電源鍵重開機，即 100% 回到原廠 Kindle／Kobo 介面。
 2. **CLI 或 MUI 後台（同時抹除 `CWA_API_KEY`）**：
@@ -136,6 +152,7 @@ pnpm standalone:deploy -- --driver kindle --host kindle-usb --lat 35.6812 --lon 
 | 執行檔 | `/usr/local/reink-weather/bin/reink-standalone` | `/var/local/reink-weather/bin/reink-standalone` |
 | 字型目錄 | `/usr/local/reink-weather/fonts/` | `/var/local/reink-weather/fonts/` |
 | 設定檔 (`config.json`) | `/mnt/onboard/.adds/reink-weather/config.json` | `/var/local/reink-weather/config.json`（與 USB 分離） |
+| 行程快照 (`schedule.json`) | `/mnt/onboard/.adds/reink-weather/schedule.json` | `/var/local/reink-weather/schedule.json`（與 USB 分離，還原時自動刪除） |
 | 日誌／試驗報告／旗標 | `/mnt/onboard/.adds/reink-weather/`、`.kobo/reink-restore` | `/mnt/us/reink-weather/{standalone.log,trial-result.json,STOP,reink-restore}` |
 | 冷開機自啟 | 選配 `/etc/udev/rules.d/99-reink-standalone.rules` | **不安裝**（保護唯讀 rootfs） |
 

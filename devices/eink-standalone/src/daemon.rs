@@ -6,20 +6,20 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::config::{DevicePlatform, StandaloneConfig};
+use crate::config::{DevicePlatform, ScheduleSyncSnapshot, StandaloneConfig};
 use crate::evdev::{BootGuardTouchMachine, TouchCalibration, TouchDecision, probe_fbink_env};
 use crate::fbink::read_peak_rss_kb;
-use crate::http::HttpClient;
+use crate::http::{HttpClient, JsonFetcher};
 use crate::kobo::{
     AgentLogger, DEFAULT_PID_FILE, acquire_pid_file, check_escape_hatch, clear_wakealarm,
     install_signal_handlers, is_termination_requested, remove_pid_file,
 };
-use crate::model::{ProviderFetchOutcome, SummaryMode, SynthesizedForecastResponse};
+use crate::model::{LocationRef, ProviderFetchOutcome, SummaryMode, SynthesizedForecastResponse};
 use crate::platform::{
     ConfigReloadWatcher, PlatformBackend, PlatformSleepOutcome, create_platform_backend,
     default_paths_for_platform, perform_platform_safe_restore, sleep_until_next_with_platform,
 };
-use crate::providers::fetch_all_providers;
+use crate::providers::fetch_providers_for_locations;
 use crate::render::boot_guard_svg::{BootGuardRenderOptions, compute_boot_guard_hitboxes};
 use crate::render::weather_svg::WeatherRenderOptions;
 use crate::render::{
@@ -27,8 +27,11 @@ use crate::render::{
     render_weather_png,
 };
 use crate::schedule::{NextSleepPlan, compute_next_sleep_plan};
+use crate::schedule_resolver::{MAX_UNIQUE_LOCATIONS_PER_CYCLE, resolve_schedule_segments};
 use crate::synthesis::summary_focus::{SummaryFocusOptions, compute_smart_day_end_ms};
-use crate::synthesis::{SynthesisEngineOptions, SynthesizeInput, synthesize_forecast};
+use crate::synthesis::{
+    SynthesisEngineOptions, SynthesisTarget, SynthesizeTargetsInput, synthesize_targets,
+};
 
 const TMP_WEATHER_PNG: &str = "/tmp/reink-standalone-weather.png";
 const TMP_BOOT_GUARD_PNG: &str = "/tmp/reink-standalone-boot-guard.png";
@@ -424,9 +427,35 @@ pub fn fetch_and_synthesize_forecast(
     now: chrono::DateTime<Utc>,
 ) -> Result<(SynthesizedForecastResponse, Vec<ProviderFetchOutcome>), String> {
     let http = HttpClient::new(timeout_secs);
-    let outcomes = fetch_all_providers(config, &http, now);
+    fetch_and_synthesize_forecast_with_fetcher(config, &http, now, None)
+}
 
-    let location_ref = config.location.to_location_ref();
+pub fn fetch_and_synthesize_forecast_with_fetcher(
+    config: &StandaloneConfig,
+    http: &dyn JsonFetcher,
+    now: chrono::DateTime<Utc>,
+    logger: Option<&AgentLogger>,
+) -> Result<(SynthesizedForecastResponse, Vec<ProviderFetchOutcome>), String> {
+    let log_msg = |msg: String| {
+        if let Some(l) = logger {
+            l.log(&msg);
+        } else {
+            eprintln!("{msg}");
+        }
+    };
+
+    let schedule_path = config.effective_schedule_file();
+    let snapshot = match ScheduleSyncSnapshot::load_from_path(&schedule_path) {
+        Ok(snap) => snap,
+        Err(err) => {
+            log_msg(format!(
+                "WARNING: Failed to load schedule file \"{}\": {err}; falling back to config.json location",
+                schedule_path.display()
+            ));
+            None
+        }
+    };
+
     let window_start_ms = now.timestamp_millis();
     let mut window_end_ms = window_start_ms + (config.display.forecast_hours as i64) * 3600 * 1000;
     if config.display.summary_mode == SummaryMode::SmartDay {
@@ -440,19 +469,62 @@ pub fn fetch_and_synthesize_forecast(
         }
     }
 
+    let resolution = resolve_schedule_segments(
+        &config.location,
+        snapshot.as_ref(),
+        window_start_ms,
+        window_end_ms,
+        MAX_UNIQUE_LOCATIONS_PER_CYCLE,
+    );
+
+    if resolution.capped_event_count > 0 {
+        log_msg(format!(
+            "WARNING: SCHEDULE_CAP downgraded {} schedule segment(s) to default \"{}\" (max_unique_locations={})",
+            resolution.capped_event_count,
+            resolution.effective_default.name,
+            MAX_UNIQUE_LOCATIONS_PER_CYCLE
+        ));
+    }
+
+    let outcomes_by_loc =
+        fetch_providers_for_locations(config, &resolution.unique_locations, http, now);
+
+    let loc_refs: Vec<LocationRef> = resolution
+        .segments
+        .iter()
+        .map(|seg| seg.location.to_location_ref())
+        .collect();
+    let empty_outcomes: Vec<ProviderFetchOutcome> = Vec::new();
+    let targets: Vec<SynthesisTarget<'_>> = resolution
+        .segments
+        .iter()
+        .zip(loc_refs.iter())
+        .map(|(seg, loc_ref)| {
+            let outcomes = outcomes_by_loc
+                .get(&seg.location.id)
+                .map(Vec::as_slice)
+                .unwrap_or(&empty_outcomes);
+            SynthesisTarget {
+                location: loc_ref,
+                outcomes,
+                source_type: seg.source_type,
+                matched_event_title: seg.matched_event_title.as_deref(),
+                window: Some((seg.start_ms, seg.end_ms)),
+            }
+        })
+        .collect();
+
     let synth_opts = SynthesisEngineOptions {
         primary_provider_id: config.providers.primary_provider_id.clone(),
         ..SynthesisEngineOptions::default()
     };
 
-    let forecast = synthesize_forecast(
-        &SynthesizeInput {
-            location: &location_ref,
-            outcomes: &outcomes,
+    let forecast = synthesize_targets(
+        &SynthesizeTargetsInput {
+            targets: &targets,
             provider_configs: &[],
             generated_at: None,
             now,
-            window: Some((window_start_ms, window_end_ms)),
             summary_focus: Some(SummaryFocusOptions {
                 mode: config.display.summary_mode,
                 reference_time: Some(now),
@@ -463,7 +535,15 @@ pub fn fetch_and_synthesize_forecast(
         &synth_opts,
     )?;
 
-    Ok((forecast, outcomes))
+    // Preserve unique-location order when returning provider outcomes for telemetry/CLI summary
+    let mut flat_outcomes = Vec::new();
+    for loc in &resolution.unique_locations {
+        if let Some(list) = outcomes_by_loc.get(&loc.id) {
+            flat_outcomes.extend(list.iter().cloned());
+        }
+    }
+
+    Ok((forecast, flat_outcomes))
 }
 
 fn compute_effective_sleep_plan(
@@ -631,16 +711,46 @@ pub fn reload_config_in_place(
                 &new_cfg.device.profile_id,
                 None,
             );
+            let effective_sched = new_cfg.effective_schedule_file();
             reload_watcher.update_schedule_path(
-                new_cfg.sync.schedule_file.as_ref().map(PathBuf::from),
+                Some(effective_sched.clone()),
                 new_cfg.sync.reload_on_config_change,
             );
             *config = new_cfg;
             logger.log(&format!(
-                "CONFIG_RELOADED trigger={reason} location=\"{prev_loc}\"->\"{next_loc}\" interval={}s scheduleFile={:?}",
+                "CONFIG_RELOADED trigger={reason} location=\"{prev_loc}\"->\"{next_loc}\" interval={}s scheduleFile=\"{}\"",
                 config.schedule.refresh_interval_seconds,
-                config.sync.schedule_file
+                effective_sched.display()
             ));
+            match ScheduleSyncSnapshot::load_from_path(&effective_sched) {
+                Ok(Some(snap)) => {
+                    let upcoming = snap.count_upcoming(Utc::now().timestamp_millis());
+                    let override_name = snap
+                        .override_location
+                        .as_ref()
+                        .map(|l| l.name.as_str())
+                        .unwrap_or("-");
+                    logger.log(&format!(
+                        "SCHEDULE_RELOADED trigger={reason} override=\"{override_name}\" events={} upcoming={} syncedAt={}",
+                        snap.events.len(),
+                        upcoming,
+                        snap.synced_at
+                    ));
+                }
+                Ok(None) => {
+                    if reason == "schedule_modified" || reason == "sighup" {
+                        logger.log(&format!(
+                            "SCHEDULE_RELOADED trigger={reason} absent (using config.json location)"
+                        ));
+                    }
+                }
+                Err(err) => {
+                    logger.log(&format!(
+                        "WARNING: Hot-reload ({reason}) failed to parse schedule \"{}\": {err}; falling back to config.json location",
+                        effective_sched.display()
+                    ));
+                }
+            }
             true
         }
         Err(err) => {
@@ -735,7 +845,7 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
     let stop_file_path = PathBuf::from(defaults.stop_file);
     let mut reload_watcher = ConfigReloadWatcher::new(
         opts.config_path.clone(),
-        config.sync.schedule_file.as_ref().map(PathBuf::from),
+        Some(config.effective_schedule_file()),
         config.sync.reload_on_config_change,
     );
 
@@ -1108,8 +1218,14 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
             None;
         let mut last_fetch_err = String::new();
 
+        let http = HttpClient::new(opts.timeout_secs);
         for attempt in 1..=MAX_FETCH_ATTEMPTS {
-            match fetch_and_synthesize_forecast(&config, opts.timeout_secs, Utc::now()) {
+            match fetch_and_synthesize_forecast_with_fetcher(
+                &config,
+                &http,
+                Utc::now(),
+                Some(&logger),
+            ) {
                 Ok(res) => {
                     fetch_result = Some(res);
                     break;

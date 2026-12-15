@@ -100,7 +100,7 @@ pnpm start
 | `GET` | `/api/render/eink.png` | 輸出高對比灰階電子紙 PNG（支援 `deviceId`、`device`、`width`、`height`、`orientation`、`preview`、`hours`、`locationId`、`mode=pull` 遙測與回應標頭） |
 | `GET` | `/api/render/kindle.png` | Kindle Paperwhite 5 專用渲染端點（保留 100% 向下相容） |
 
-### 多品牌電子紙裝置控制（ADR-011）與 Standalone 佈署（ADR-012）
+### 多品牌電子紙裝置控制（ADR-011）與 Standalone 佈署／行程同步（ADR-012 & ADR-013）
 
 | 方法 | 路徑 | 說明 |
 | --- | --- | --- |
@@ -109,9 +109,10 @@ pnpm start
 | `POST` | `/api/eink/devices/:id/{push,kiosk,restore}` | 遠端推圖、切換純顯示 Kiosk 與恢復原生閱讀介面（Kobo 支援熱恢復） |
 | `PATCH` | `/api/eink/devices/:id/light` | 調整前光亮度（與 Kobo ComfortLight 色溫） |
 | `POST` / `GET` | `/api/eink/devices/:id/pull/{start,stop,report}` | 啟動／停止無線 RTC Pull 模式與裝置心跳上報 |
-| `POST` | `/api/eink/devices/:id/standalone/preflight` | 執行 Standalone 本機端＋裝置端唯讀環境檢測 |
-| `GET` | `/api/eink/devices/:id/standalone/status` | 查詢 Kobo 端 Standalone 安裝、運行、`udev`、試驗報告與日誌 |
-| `POST` | `/api/eink/devices/:id/standalone/deploy` | 一鍵佈署 Standalone（支援 `trial` 防變磚試驗模式與 `production` 正式常駐模式） |
-| `POST` | `/api/eink/devices/:id/standalone/restore` | 安全還原 Kobo 原廠介面（移除 `udev` 規則、抹除 `CWA_API_KEY` 並熱恢復） |
+| `POST` | `/api/eink/devices/:id/standalone/preflight` | 執行 Standalone 本機端＋裝置端唯讀環境檢測（Kobo / Kindle） |
+| `GET` | `/api/eink/devices/:id/standalone/status` | 查詢裝置端 Standalone 安裝、運行、自啟、行程同步摘要、試驗報告與日誌 |
+| `POST` | `/api/eink/devices/:id/standalone/deploy` | 一鍵佈署 Standalone（預設安全常駐模式，支援 `trial` 試驗模式與初始 `schedule.json` 同步） |
+| `POST` | `/api/eink/devices/:id/standalone/sync-schedule` | 將最新預設地區與未來 N 天預解析行程原子推送至 `schedule.json` 並發 `SIGHUP` 即時熱重載（ADR-013） |
+| `POST` | `/api/eink/devices/:id/standalone/restore` | 安全還原原廠介面（移除自啟、抹除 `CWA_API_KEY`、刪除 `schedule.json` 並恢復原生介面） |
 
 > 註：既有 `/api/kindle/{settings,status,push,kiosk,restore,light}` 與 `/api/kindle/pull/{start,stop,report}` 端點皆完整保留並自動對應至預設 Kindle 裝置，確保既有腳本與裝置零破壞升級。

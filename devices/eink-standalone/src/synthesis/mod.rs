@@ -48,6 +48,22 @@ pub struct SynthesizeInput<'a> {
     pub summary_focus: Option<SummaryFocusOptions>,
 }
 
+pub struct SynthesisTarget<'a> {
+    pub location: &'a LocationRef,
+    pub outcomes: &'a [ProviderFetchOutcome],
+    pub source_type: SegmentSourceType,
+    pub matched_event_title: Option<&'a str>,
+    pub window: Option<(i64, i64)>,
+}
+
+pub struct SynthesizeTargetsInput<'a> {
+    pub targets: &'a [SynthesisTarget<'a>],
+    pub provider_configs: &'a [ProviderWeightConfig],
+    pub generated_at: Option<&'a str>,
+    pub now: DateTime<Utc>,
+    pub summary_focus: Option<SummaryFocusOptions>,
+}
+
 fn detect_corroborator_rain_divergence(
     segments: &[&SynthesizedForecastSegment],
     primary_provider_id: Option<&str>,
@@ -115,31 +131,60 @@ pub fn synthesize_forecast(
     input: &SynthesizeInput<'_>,
     options: &SynthesisEngineOptions,
 ) -> Result<SynthesizedForecastResponse, String> {
+    let target = SynthesisTarget {
+        location: input.location,
+        outcomes: input.outcomes,
+        source_type: SegmentSourceType::Default,
+        matched_event_title: None,
+        window: input.window,
+    };
+    synthesize_targets(
+        &SynthesizeTargetsInput {
+            targets: std::slice::from_ref(&target),
+            provider_configs: input.provider_configs,
+            generated_at: input.generated_at,
+            now: input.now,
+            summary_focus: input.summary_focus.clone(),
+        },
+        options,
+    )
+}
+
+pub fn synthesize_targets(
+    input: &SynthesizeTargetsInput<'_>,
+    options: &SynthesisEngineOptions,
+) -> Result<SynthesizedForecastResponse, String> {
     let primary_id = normalize_primary_provider_id(options.primary_provider_id.as_deref());
 
-    let mut all_segments = align_and_fuse_outcomes(
-        input.location,
-        input.outcomes,
-        SegmentSourceType::Default,
-        input.window,
-        input.provider_configs,
-        primary_id.as_deref(),
-        &options.confidence_thresholds,
-    )?;
+    let mut all_segments = Vec::new();
+    for target in input.targets {
+        let mut target_segments = align_and_fuse_outcomes(
+            target.location,
+            target.outcomes,
+            target.source_type,
+            target.matched_event_title,
+            target.window,
+            input.provider_configs,
+            primary_id.as_deref(),
+            &options.confidence_thresholds,
+        )?;
+        all_segments.append(&mut target_segments);
+    }
 
     if all_segments.is_empty() {
-        let failed: Vec<String> = input
-            .outcomes
-            .iter()
-            .filter(|o| !o.ok)
-            .map(|o| {
-                format!(
+        let mut failed: Vec<String> = Vec::new();
+        for target in input.targets {
+            for o in target.outcomes.iter().filter(|o| !o.ok) {
+                let entry = format!(
                     "{}: {}",
                     o.provider_id,
                     o.error.as_deref().unwrap_or("unknown error")
-                )
-            })
-            .collect();
+                );
+                if !failed.contains(&entry) {
+                    failed.push(entry);
+                }
+            }
+        }
         let note = if failed.is_empty() {
             String::new()
         } else {
@@ -149,6 +194,21 @@ pub fn synthesize_forecast(
     }
 
     all_segments.sort_by_key(|seg| parse_rfc3339_ms(&seg.start_time).unwrap_or(0));
+
+    let has_schedule = all_segments
+        .iter()
+        .any(|s| s.source_type == SegmentSourceType::Schedule);
+    let has_default = all_segments
+        .iter()
+        .any(|s| s.source_type == SegmentSourceType::Default);
+    let resolved_by = if has_schedule && has_default {
+        "mixed"
+    } else if has_schedule {
+        "schedule"
+    } else {
+        "default"
+    }
+    .to_string();
 
     let date_range = {
         let mut earliest = &all_segments[0];
@@ -296,7 +356,7 @@ pub fn synthesize_forecast(
     Ok(SynthesizedForecastResponse {
         generated_at,
         date_range,
-        resolved_by: "default".to_string(),
+        resolved_by,
         summary: SynthesizedForecastSummary {
             headline,
             location_label,

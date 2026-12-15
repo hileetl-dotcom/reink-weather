@@ -66,6 +66,8 @@ import {
   type StandalonePreflightResponse,
   type StandaloneRestoreRequest,
   type StandaloneRestoreResponse,
+  type StandaloneSyncScheduleRequest,
+  type StandaloneSyncScheduleResponse,
   type SynthesizedForecastResponse,
   type UpdateEinkDeviceRequest,
   type UpdateKindleSettingsRequest,
@@ -1351,7 +1353,9 @@ export class EinkDeviceController {
     }
     const host = this.assertHostAllowed(rawHost);
     const fbinkBin = device.fbinkBin?.trim() || driver.defaultFbinkBin;
-    const primaryDefault = this.db.defaultLocations.list()[0]?.location;
+    const savedDefaults = this.db.defaultLocations.list();
+    const primaryDefault = savedDefaults[0]?.location;
+    const defaultLocations = savedDefaults.map((item) => item.location);
 
     return {
       device,
@@ -1360,6 +1364,8 @@ export class EinkDeviceController {
         host,
         fbinkBin,
         ...(primaryDefault ? { primaryDefaultLocation: primaryDefault } : {}),
+        defaultLocations,
+        listScheduleEvents: (filter) => this.db.scheduleEvents.list(filter),
         execSsh: (h, cmd, stdin, timeoutMs) => this.execSsh(h, cmd, stdin, timeoutMs),
       },
     };
@@ -1411,6 +1417,14 @@ export class EinkDeviceController {
     });
     this.syncDeviceScheduler(device.id);
     return result;
+  }
+
+  async syncDeviceStandaloneSchedule(
+    deviceId: string,
+    request: Partial<StandaloneSyncScheduleRequest> = {},
+  ): Promise<StandaloneSyncScheduleResponse> {
+    const { ctx } = this.buildStandaloneContext(deviceId, request.host);
+    return this.standaloneService.syncSchedule(ctx, request);
   }
 
   // ===== Per-Device Auto-Push Scheduler =====

@@ -1,6 +1,7 @@
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import CloudOffIcon from '@mui/icons-material/CloudOff';
 import ErrorIcon from '@mui/icons-material/Error';
+import EventRepeatIcon from '@mui/icons-material/EventRepeat';
 import FactCheckIcon from '@mui/icons-material/FactCheck';
 import KeyIcon from '@mui/icons-material/Key';
 import RefreshIcon from '@mui/icons-material/Refresh';
@@ -49,6 +50,7 @@ import {
   type StandaloneDeviceStateResponse,
   type StandalonePreflightCheck,
   type StandalonePreflightResponse,
+  type StandaloneSyncScheduleResponse,
   type StandaloneTrialReport,
 } from '@weather/shared';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -58,6 +60,7 @@ import {
   fetchEinkDeviceStandaloneStatus,
   restoreEinkDeviceStandalone,
   runEinkDeviceStandalonePreflight,
+  syncEinkDeviceStandaloneSchedule,
 } from '../api.js';
 import { formatErrorMessage, formatTaipeiDateTime } from '../utils/format.js';
 
@@ -91,6 +94,8 @@ const PROD_INTERVAL_PRESETS = [
   { label: '30 分鐘', seconds: 1800 },
   { label: '60 分鐘', seconds: 3600 },
 ] as const;
+
+const SYNC_HORIZON_PRESETS = [7, 14, 30] as const;
 
 function renderCheckIcon(status: StandalonePreflightCheck['status']) {
   if (status === 'pass') {
@@ -203,11 +208,14 @@ export function EinkStandalonePanel({
   const [includeCwaApiKey, setIncludeCwaApiKey] = useState(false);
   const [explicitCwaKey, setExplicitCwaKey] = useState('');
 
-  // Live state, preflight, and deploy result
+  // Live state, preflight, schedule sync, and deploy result
   const [remoteState, setRemoteState] = useState<StandaloneDeviceStateResponse | null>(null);
   const [remoteStateLoading, setRemoteStateLoading] = useState(false);
   const [preflight, setPreflight] = useState<StandalonePreflightResponse | null>(null);
   const [lastDeploy, setLastDeploy] = useState<StandaloneDeployResponse | null>(null);
+  const [syncHorizonDays, setSyncHorizonDays] = useState<number>(14);
+  const [lastSync, setLastSync] = useState<StandaloneSyncScheduleResponse | null>(null);
+  const [syncLoading, setSyncLoading] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [showLogs, setShowLogs] = useState(false);
 
@@ -218,6 +226,7 @@ export function EinkStandalonePanel({
   useEffect(() => {
     setPreflight(null);
     setLastDeploy(null);
+    setLastSync(null);
     setRemoteState(null);
     setLocalError(null);
     setInstallAutostart(false);
@@ -405,6 +414,8 @@ export function EinkStandalonePanel({
         trialMaxCycles: trialCycles,
         trialMaxDurationSeconds: Math.round(trialMinutes * 60),
         trialIntervalSeconds: trialInterval,
+        syncScheduleOnDeploy: true,
+        scheduleHorizonDays: syncHorizonDays,
       });
       setLastDeploy(result);
       if (result.preflight) {
@@ -432,6 +443,40 @@ export function EinkStandalonePanel({
     }
   };
 
+  const handleSyncSchedule = async () => {
+    setLocalError(null);
+    setSyncLoading(true);
+    onBusyChange(true);
+    try {
+      const result = await syncEinkDeviceStandaloneSchedule(device.id, {
+        host: selectedHost,
+        horizonDays: syncHorizonDays,
+        triggerReload: true,
+      });
+      setLastSync(result);
+      setRemoteState((prev) =>
+        prev
+          ? {
+              ...prev,
+              scheduleSynced: true,
+              scheduleSyncedAt: result.syncedAt,
+              scheduleOverrideLocationName: result.overrideLocation.name,
+              scheduleEventCount: result.syncedEventCount,
+              scheduleUpcomingEventCount: result.syncedEventCount,
+            }
+          : prev,
+      );
+      onNotify('success', result.message);
+    } catch (error) {
+      const msg = formatErrorMessage(error);
+      setLocalError(msg);
+      onNotify('error', `同步地點與行程失敗：${msg}`);
+    } finally {
+      setSyncLoading(false);
+      onBusyChange(false);
+    }
+  };
+
   const handleConfirmRestore = async () => {
     setRestoreDialogOpen(false);
     setLocalError(null);
@@ -443,6 +488,7 @@ export function EinkStandalonePanel({
         reason: 'dashboard_restore',
       });
       setLastDeploy(null);
+      setLastSync(null);
       onNotify('success', result.message);
       await onRefreshDevices();
     } catch (error) {
@@ -573,6 +619,15 @@ export function EinkStandalonePanel({
                       label={remoteState.hasCwaApiKey ? '裝置含 CWA Key' : '零金鑰（純 Open-Meteo）'}
                     />
                   )}
+                  {remoteState.scheduleSynced && (
+                    <Chip
+                      size="small"
+                      color="info"
+                      variant="outlined"
+                      icon={<EventRepeatIcon />}
+                      label={`行程同步：${remoteState.scheduleOverrideLocationName ?? '預設'}（未來 ${remoteState.scheduleUpcomingEventCount ?? 0} 筆）`}
+                    />
+                  )}
                   <Typography variant="caption" color="text.secondary" sx={{ ml: 'auto' }}>
                     查詢時間：{formatTaipeiDateTime(remoteState.checkedAt)}
                   </Typography>
@@ -608,6 +663,141 @@ export function EinkStandalonePanel({
 
           {/* 最近一次安全試驗結果橫幅 */}
           {latestTrialReport && renderTrialSummaryBanner(latestTrialReport)}
+
+          {/* 離線地點與行程同步操作區（ADR-013） */}
+          <Paper
+            variant="outlined"
+            sx={{ p: 2, borderRadius: 2, borderColor: 'info.light', bgcolor: 'background.default' }}
+          >
+            <Stack spacing={1.5}>
+              <Stack
+                direction={{ xs: 'column', sm: 'row' }}
+                spacing={1.25}
+                sx={{ justifyContent: 'space-between', alignItems: { xs: 'flex-start', sm: 'center' } }}
+              >
+                <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                  <EventRepeatIcon color="info" />
+                  <Box>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                      同步地點與行程（Schedule Sync · ADR-013）
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary">
+                      將後台最新「主要預設地區」與未來跨區行程推送至裝置獨立 <code>schedule.json</code>，並通知即時熱重載（絕不觸碰含 CWA_API_KEY 之 <code>config.json</code>）。
+                    </Typography>
+                  </Box>
+                </Stack>
+
+                <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                  <ToggleButtonGroup
+                    exclusive
+                    size="small"
+                    value={syncHorizonDays}
+                    disabled={actionBusy || syncLoading}
+                    aria-label="選擇行程同步天數"
+                    onChange={(_, next: number | null) => {
+                      if (next !== null) setSyncHorizonDays(next);
+                    }}
+                  >
+                    {SYNC_HORIZON_PRESETS.map((days) => (
+                      <ToggleButton key={days} value={days}>
+                        {days} 天
+                      </ToggleButton>
+                    ))}
+                  </ToggleButtonGroup>
+
+                  <Button
+                    size="small"
+                    variant="contained"
+                    color="info"
+                    startIcon={
+                      syncLoading ? (
+                        <CircularProgress size={14} color="inherit" />
+                      ) : (
+                        <EventRepeatIcon />
+                      )
+                    }
+                    disabled={!controlEnabled || !selectedHost || actionBusy || syncLoading}
+                    onClick={() => void handleSyncSchedule()}
+                  >
+                    同步最新地點與行程
+                  </Button>
+                </Stack>
+              </Stack>
+
+              {/* 上次同步狀態摘要 */}
+              <Typography variant="caption" color="text.secondary" component="div">
+                {lastSync ? (
+                  <>
+                    本次同步：預設地區 <strong>{lastSync.overrideLocation.name}</strong>｜未來{' '}
+                    {lastSync.horizonDays} 天共 <strong>{lastSync.syncedEventCount}</strong> 筆行程｜時間：
+                    {formatTaipeiDateTime(lastSync.syncedAt)}
+                  </>
+                ) : remoteState ? (
+                  remoteState.scheduleSynced ? (
+                    <>
+                      上次同步：預設地區{' '}
+                      <strong>{remoteState.scheduleOverrideLocationName ?? '未覆寫'}</strong>｜未來有效{' '}
+                      <strong>{remoteState.scheduleUpcomingEventCount ?? 0}</strong> / 共{' '}
+                      {remoteState.scheduleEventCount ?? 0} 筆行程
+                      {remoteState.scheduleSyncedAt
+                        ? `｜時間：${formatTaipeiDateTime(remoteState.scheduleSyncedAt)}`
+                        : ''}
+                    </>
+                  ) : (
+                    '裝置尚未同步 schedule.json（目前沿用 config.json 靜態地區）'
+                  )
+                ) : (
+                  '點擊上方「查詢裝置狀態」可檢視裝置內上次同步紀錄，或直接點擊右側按鈕立即推送最新地點與行程。'
+                )}
+              </Typography>
+
+              <Alert severity="info" variant="outlined" sx={{ py: 0.5 }}>
+                <Typography variant="caption" component="div">
+                  純電池休眠時請先插上 USB 等待約 10 秒自動連回 Wi-Fi，再按下同步；確認畫面更新後拔線即可恢復省電休眠。
+                </Typography>
+              </Alert>
+
+              {lastSync && (
+                <Stack spacing={1}>
+                  <Alert severity={lastSync.sighupSent ? 'success' : 'info'}>
+                    <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                      {lastSync.message}
+                    </Typography>
+                    {lastSync.syncedEvents.length > 0 && (
+                      <Stack spacing={0.25} sx={{ mt: 0.75 }}>
+                        {lastSync.syncedEvents.slice(0, 5).map((evt) => (
+                          <Typography key={evt.id} variant="caption" component="div">
+                            • <strong>{evt.title}</strong>（{evt.locationName}｜
+                            {formatTaipeiDateTime(evt.startTime)}）
+                          </Typography>
+                        ))}
+                        {lastSync.syncedEvents.length > 5 && (
+                          <Typography variant="caption" color="text.secondary">
+                            …另有 {lastSync.syncedEvents.length - 5} 筆行程已同步
+                          </Typography>
+                        )}
+                      </Stack>
+                    )}
+                  </Alert>
+
+                  {lastSync.skippedEvents.length > 0 && (
+                    <Alert severity="warning">
+                      <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                        有 {lastSync.skippedEvents.length} 筆行程因無法解析地點或座標而被略過：
+                      </Typography>
+                      <Stack spacing={0.25} sx={{ mt: 0.5 }}>
+                        {lastSync.skippedEvents.map((skipped) => (
+                          <Typography key={skipped.eventId} variant="caption" component="div">
+                            • <strong>{skipped.title}</strong>：{skipped.reason}
+                          </Typography>
+                        ))}
+                      </Stack>
+                    </Alert>
+                  )}
+                </Stack>
+              )}
+            </Stack>
+          </Paper>
 
           {/* 雙端環境檢測結果（Host + Device） */}
           {preflight && (

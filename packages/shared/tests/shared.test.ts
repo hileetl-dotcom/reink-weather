@@ -30,7 +30,11 @@ import {
   ProviderConfigSchema,
   ScheduleEventSchema,
   StandaloneDeployRequestSchema,
+  StandaloneDeviceStateResponseSchema,
   StandalonePreflightRequestSchema,
+  StandaloneRestoreResponseSchema,
+  StandaloneSyncScheduleRequestSchema,
+  StandaloneSyncScheduleResponseSchema,
   SynthesizedForecastResponseSchema,
   TAIWAN_COUNTIES,
   TAIWAN_LOCATIONS,
@@ -592,5 +596,90 @@ describe('@weather/shared - Zod schemas', () => {
     const defaultDeploy = StandaloneDeployRequestSchema.parse({});
     expect(defaultDeploy.mode).toBe('production');
     expect(defaultDeploy.installAutostart).toBe(false);
+    expect(defaultDeploy.syncScheduleOnDeploy).toBe(true);
+    expect(defaultDeploy.scheduleHorizonDays).toBe(14);
+
+    // ADR-013 Schedule Sync schemas
+    const defaultSyncReq = StandaloneSyncScheduleRequestSchema.parse({});
+    expect(defaultSyncReq).toMatchObject({
+      horizonDays: 14,
+      maxEvents: 60,
+      triggerReload: true,
+    });
+    expect(StandaloneSyncScheduleRequestSchema.safeParse({ horizonDays: 31 }).success).toBe(false);
+    expect(StandaloneSyncScheduleRequestSchema.safeParse({ maxEvents: 61 }).success).toBe(false);
+
+    const syncRes = StandaloneSyncScheduleResponseSchema.parse({
+      ok: true,
+      deviceId: 'kobo-clara',
+      driver: 'kobo',
+      platform: 'kobo',
+      host: 'kobo',
+      remoteScheduleFile: '/mnt/onboard/.adds/reink-weather/schedule.json',
+      syncedAt: '2026-12-15T09:55:00+08:00',
+      horizonDays: 14,
+      overrideLocation: {
+        id: 'tw-taipei-daan',
+        name: '臺北市大安區',
+        county: '臺北市',
+        township: '大安區',
+        countryCode: 'TW',
+        lat: 25.0264,
+        lon: 121.5435,
+        cwaDataset3Day: 'F-D0047-061',
+      },
+      syncedEventCount: 1,
+      syncedEvents: [
+        {
+          id: 'evt-1',
+          title: '新竹會議',
+          startTime: '2026-12-15T13:00:00+08:00',
+          endTime: '2026-12-15T18:00:00+08:00',
+          locationName: '新竹市東區',
+        },
+      ],
+      skippedEvents: [],
+      daemonRunning: true,
+      sighupSent: true,
+      message: '已同步',
+    });
+    expect(syncRes.sighupSent).toBe(true);
+
+    const stateWithSched = StandaloneDeviceStateResponseSchema.parse({
+      ok: true,
+      deviceId: 'kobo-clara',
+      driver: 'kobo',
+      host: 'kobo',
+      installed: true,
+      binaryPath: '/usr/local/reink-weather/bin/reink-standalone',
+      running: true,
+      autostartInstalled: false,
+      hasConfig: true,
+      hasCwaApiKey: false,
+      cwaKeyConfiguredOnServer: false,
+      scheduleSynced: true,
+      scheduleSyncedAt: '2026-12-15T09:55:00+08:00',
+      scheduleOverrideLocationName: '臺北市大安區',
+      scheduleEventCount: 2,
+      scheduleUpcomingEventCount: 1,
+      checkedAt: '2026-12-15T10:00:00+08:00',
+    });
+    expect(stateWithSched.scheduleSynced).toBe(true);
+    expect(stateWithSched.scheduleUpcomingEventCount).toBe(1);
+
+    const restoreRes = StandaloneRestoreResponseSchema.parse({
+      ok: true,
+      deviceId: 'kobo-clara',
+      driver: 'kobo',
+      host: 'kobo',
+      autostartRemoved: true,
+      apiKeyWiped: true,
+      scheduleRemoved: true,
+      configDeleted: false,
+      hotRestored: true,
+      message: 'ok',
+      restoredAt: '2026-12-15T10:05:00+08:00',
+    });
+    expect(restoreRes.scheduleRemoved).toBe(true);
   });
 });

@@ -4,7 +4,7 @@ use chrono::{DateTime, NaiveDateTime, TimeZone, Timelike};
 use serde::Deserialize;
 
 use crate::config::OpenMeteoConfig;
-use crate::http::HttpClient;
+use crate::http::JsonFetcher;
 use crate::model::{
     LocationRef, NormalizedForecastSlot, PrecipitationInfo, TemperatureRange, WeatherCondition,
 };
@@ -372,7 +372,7 @@ pub fn parse_open_meteo_forecast(
 }
 
 pub fn fetch_open_meteo_forecast(
-    http: &HttpClient,
+    http: &dyn JsonFetcher,
     location: &LocationRef,
     cfg: &OpenMeteoConfig,
     fetched_at: &str,
