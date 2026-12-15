@@ -1,4 +1,8 @@
 import type {
+  EinkDeviceDriverType,
+  EinkDeviceProfileRef,
+  EinkOperationMode,
+  EinkOrientation,
   EventSource,
   KindleOrientation,
   KindlePullAction,
@@ -158,4 +162,67 @@ export interface RecordKindlePullErrorInput {
   isCharging?: boolean;
   usbOnline?: boolean;
   cycleCount?: number;
+}
+
+export interface CreateEinkDeviceInput {
+  id?: string;
+  name: string;
+  driver: EinkDeviceDriverType;
+  deviceProfileId?: EinkDeviceProfileRef;
+  customWidth?: number;
+  customHeight?: number;
+  sshHost?: string;
+  sshWifiHost?: string;
+  sshUsbHost?: string;
+  fbinkBin?: string;
+  remoteDir?: string;
+  orientation?: EinkOrientation;
+  locationId?: string;
+  hours?: number;
+  frontlight?: number;
+  warmth?: number;
+  operationMode?: EinkOperationMode;
+  autoPushEnabled?: boolean;
+  autoPushIntervalMinutes?: number;
+  preventSleepOnPush?: boolean;
+  pullServerUrls?: string[];
+  pullIntervalSeconds?: number;
+  pullNightSleepEnabled?: boolean;
+  pullNightStartHour?: number;
+  pullNightEndHour?: number;
+  pullShowFooterStatus?: boolean;
+  pullMaxFailures?: number;
+  pullStopOnUsbReplug?: boolean;
+}
+
+export interface UpdateEinkDeviceInput {
+  name?: string;
+  deviceProfileId?: EinkDeviceProfileRef;
+  customWidth?: number | null;
+  customHeight?: number | null;
+  sshHost?: string | null;
+  sshWifiHost?: string | null;
+  sshUsbHost?: string | null;
+  fbinkBin?: string | null;
+  remoteDir?: string | null;
+  orientation?: EinkOrientation;
+  locationId?: string | null;
+  hours?: number;
+  frontlight?: number;
+  warmth?: number | null;
+  operationMode?: EinkOperationMode;
+  autoPushEnabled?: boolean;
+  autoPushIntervalMinutes?: number;
+  preventSleepOnPush?: boolean;
+  lastPushedAt?: string | null;
+  lastPushError?: string | null;
+  pullState?: KindlePullState;
+  pullServerUrls?: string[];
+  pullIntervalSeconds?: number;
+  pullNightSleepEnabled?: boolean;
+  pullNightStartHour?: number;
+  pullNightEndHour?: number;
+  pullShowFooterStatus?: boolean;
+  pullMaxFailures?: number;
+  pullStopOnUsbReplug?: boolean;
 }

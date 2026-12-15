@@ -7,8 +7,8 @@ import { createApp, resolveWebDistDir } from './app.js';
 import { createSynthesisEngineFromConfig, loadWeatherAppConfig } from './config.js';
 import { createWeatherDatabase } from './db/index.js';
 import { DatabaseMaintenanceService } from './services/database-maintenance.js';
+import { EinkDeviceController } from './services/eink/index.js';
 import { ForecastService } from './services/forecast-service.js';
-import { KindleController } from './services/kindle-controller.js';
 import { discoverSuggestedServerUrls } from './services/kindle-pull-schedule.js';
 
 function loadEnvIfPresent(): void {
@@ -71,8 +71,17 @@ const forecastService = new ForecastService({
   synthesisEngine,
   smartDayFocus: appConfig.synthesis.smartDayFocus,
 });
-const kindleController = new KindleController({ db, forecastService });
-kindleController.startScheduler();
+const einkDeviceController = new EinkDeviceController({
+  db,
+  forecastService,
+  standalone: {
+    openMeteoModel: appConfig.openMeteo.model,
+    openMeteoDrizzleMaxMm: appConfig.openMeteo.drizzleMaxMm,
+    switchToTomorrowHour: appConfig.synthesis.smartDayFocus.switchToTomorrowHour,
+    overnightEndHour: appConfig.synthesis.smartDayFocus.overnightEndHour,
+  },
+});
+einkDeviceController.startScheduler();
 const maintenanceService = new DatabaseMaintenanceService({
   db,
   scheduleEventRetentionDays: appConfig.maintenance.scheduleEventRetentionDays,
@@ -90,7 +99,7 @@ const app = createApp({
   providers,
   synthesisEngine,
   corsOrigin: parseCorsOrigin(process.env.CORS_ORIGIN),
-  kindleController,
+  einkDeviceController,
   webDistDir,
 });
 
@@ -117,7 +126,7 @@ const server = serve(
 function shutdown(signal: string): void {
   console.log(`[@weather/api] received ${signal}, shutting down...`);
   maintenanceService.stop();
-  kindleController.stopScheduler();
+  einkDeviceController.stopScheduler();
   server.close(() => {
     db.close();
     process.exit(0);

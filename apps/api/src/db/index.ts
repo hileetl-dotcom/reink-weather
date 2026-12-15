@@ -10,6 +10,7 @@ export {
   type DatabaseMigration,
 } from './migrations.js';
 export { DefaultLocationRepository } from './repositories/default-location-repository.js';
+export { EinkDeviceRepository } from './repositories/eink-device-repository.js';
 export { ForecastCacheRepository } from './repositories/forecast-cache-repository.js';
 export {
   DEFAULT_KINDLE_SETTINGS,
@@ -22,6 +23,7 @@ export { runInTransaction } from './transaction.js';
 export {
   DatabaseError,
   type CreateDefaultLocationInput,
+  type CreateEinkDeviceInput,
   type CreateScheduleEventInput,
   type DatabaseErrorCode,
   type ForecastCacheEntry,
@@ -33,6 +35,7 @@ export {
   type RecordKindlePullStoppedInput,
   type SetForecastCacheInput,
   type UpdateDefaultLocationInput,
+  type UpdateEinkDeviceInput,
   type UpdateKindleSettingsInput,
   type UpdateProviderConfigInput,
   type UpdateScheduleEventInput,

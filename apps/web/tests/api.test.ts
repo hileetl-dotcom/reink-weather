@@ -1,15 +1,24 @@
-import { findTaiwanCountyById, findTaiwanTownshipById } from '@weather/shared';
+import {
+  findTaiwanCountyById,
+  findTaiwanTownshipById,
+  getEinkDriverCapabilities,
+  resolveEinkDeviceDimensions,
+} from '@weather/shared';
 import { describe, expect, it, vi } from 'vitest';
 import {
   ApiClientError,
+  buildEinkPreviewUrl,
   buildKindlePreviewUrl,
   createDefaultLocation,
+  createEinkDevice,
   createScheduleEvent,
   deleteDefaultLocation,
+  deleteEinkDevice,
   deleteScheduleEvent,
   enterKindleKiosk,
   fetchApiHealth,
   fetchDefaultLocations,
+  fetchEinkDevices,
   fetchForecast,
   fetchKindleSettings,
   fetchKindleStatus,
@@ -19,6 +28,7 @@ import {
   fetchTownshipsByCounty,
   pushKindleDisplay,
   restoreKindleNormal,
+  setEinkDeviceLight,
   setKindleFrontlight,
   startKindlePullMode,
   stopKindlePullMode,
@@ -395,5 +405,89 @@ describe('@weather/web - API client', () => {
     );
     const pullStop = await stopKindlePullMode({ immediateSsh: false }, pullStopFetch);
     expect(pullStop.pullState).toBe('stopping');
+  });
+
+  it('calls multi-brand e-ink device CRUD, light+warmth, and builds /api/render/eink.png preview URL', async () => {
+    const sampleKobo = {
+      id: 'kobo-clara',
+      name: 'Kobo Clara 2E',
+      driver: 'kobo' as const,
+      deviceProfileId: 'kobo-clara-2e' as const,
+      sshHost: 'kobo',
+      orientation: 'landscape-right' as const,
+      hours: 36,
+      frontlight: 20,
+      warmth: 8,
+      operationMode: 'push' as const,
+      autoPushEnabled: false,
+      autoPushIntervalMinutes: 15,
+      preventSleepOnPush: false,
+      pullState: 'idle' as const,
+      pullServerUrls: [],
+      pullIntervalSeconds: 1800,
+      pullNightSleepEnabled: true,
+      pullNightStartHour: 23,
+      pullNightEndHour: 7,
+      pullShowFooterStatus: true,
+      pullMaxFailures: 5,
+      pullStopOnUsbReplug: true,
+      pullHeartbeat: { consecutiveSuccesses: 0, consecutiveFailures: 0 },
+      createdAt: '2026-12-14T19:00:00+08:00',
+      updatedAt: '2026-12-14T19:00:00+08:00',
+      capabilities: getEinkDriverCapabilities('kobo'),
+      effectiveDimensions: resolveEinkDeviceDimensions({ deviceProfileId: 'kobo-clara-2e' }),
+      pullOverdue: false,
+      pullUrlPath: '/api/render/eink.png?deviceId=kobo-clara&mode=pull',
+    };
+
+    const listFetch = vi.fn<typeof fetch>(async () =>
+      jsonResponse({
+        items: [sampleKobo],
+        allowedHosts: ['kindle-usb', 'kindle', 'kobo'],
+        controlEnabled: true,
+        suggestedServerUrls: ['http://192.168.50.10:3000'],
+        defaultDeviceId: 'kobo-clara',
+      }),
+    );
+    const list = await fetchEinkDevices(listFetch);
+    expect(list.items).toHaveLength(1);
+    expect(list.items[0]!.capabilities.canWarmth).toBe(true);
+
+    const createFetch = vi.fn<typeof fetch>(async () => jsonResponse(sampleKobo, 201));
+    const created = await createEinkDevice(
+      { name: 'Kobo Clara 2E', driver: 'kobo', sshHost: 'kobo' },
+      createFetch,
+    );
+    expect(created.id).toBe('kobo-clara');
+
+    const lightFetch = vi.fn<typeof fetch>(async () =>
+      jsonResponse({
+        ok: true,
+        deviceId: 'kobo-clara',
+        driver: 'kobo',
+        host: 'kobo',
+        frontlight: 35,
+        warmth: 6,
+        updatedAt: '2026-12-14T19:01:00+08:00',
+      }),
+    );
+    const light = await setEinkDeviceLight('kobo-clara', { light: 35, warmth: 6 }, lightFetch);
+    expect(light.warmth).toBe(6);
+
+    const deleteFetch = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+    await deleteEinkDevice('kobo-clara', deleteFetch);
+    expect(deleteFetch).toHaveBeenCalledWith(
+      '/api/eink/devices/kobo-clara',
+      expect.objectContaining({ method: 'DELETE' }),
+    );
+
+    expect(
+      buildEinkPreviewUrl({
+        deviceId: 'kobo-clara',
+        orientation: 'landscape-right',
+        hours: 36,
+        cacheBuster: 99,
+      }),
+    ).toBe('/api/render/eink.png?deviceId=kobo-clara&preview=true&orientation=landscape-right&hours=36&t=99');
   });
 });

@@ -24,7 +24,7 @@ import Typography from '@mui/material/Typography';
 import type { HealthResponse } from '@weather/shared';
 import { useState, type ReactNode } from 'react';
 
-export type NavSection = 'dashboard' | 'locations' | 'schedule' | 'providers' | 'kindle';
+export type NavSection = 'dashboard' | 'locations' | 'schedule' | 'providers' | 'eink';
 
 export type HealthState =
   | { kind: 'loading' }
@@ -40,6 +40,7 @@ export interface AdminLayoutProps {
     scheduleEvents: number;
     enabledProviders: number;
     totalProviders: number;
+    einkDevices?: number;
   };
   busy: boolean;
   onReloadAll: () => void;
@@ -79,9 +80,9 @@ const NAV_ITEMS: Array<{
     icon: <TuneIcon fontSize="small" />,
   },
   {
-    id: 'kindle',
-    label: 'Kindle 顯示器',
-    subtitle: '電子紙控制與預覽',
+    id: 'eink',
+    label: '電子紙裝置',
+    subtitle: '多品牌控制與預覽',
     icon: <TabletMacIcon fontSize="small" />,
   },
 ];
@@ -107,6 +108,8 @@ export function AdminLayout({
         return String(counts.scheduleEvents);
       case 'providers':
         return `${counts.enabledProviders}/${counts.totalProviders}`;
+      case 'eink':
+        return counts.einkDevices !== undefined ? String(counts.einkDevices) : null;
       default:
         return null;
     }

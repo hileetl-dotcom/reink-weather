@@ -1,7 +1,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { Resvg } from '@resvg/resvg-js';
-import type { SynthesizedForecastResponse } from '@weather/shared';
+import type { EinkDeviceProfileId, SynthesizedForecastResponse } from '@weather/shared';
 import {
   renderKindleWeatherSvg,
   type KindleOrientation,
@@ -21,6 +21,8 @@ export interface RenderedKindlePng {
   height: number;
   orientation: KindleOrientation;
   rotatedForDevice: boolean;
+  deviceProfileId: EinkDeviceProfileId | 'custom';
+  deviceLabel: string;
 }
 
 const KNOWN_CJK_FONT_CANDIDATES = [
@@ -137,5 +139,7 @@ export function renderKindleWeatherPng(
     height: rendered.height,
     orientation: renderedSvg.orientation,
     rotatedForDevice: renderedSvg.rotatedForDevice,
+    deviceProfileId: renderedSvg.deviceProfileId,
+    deviceLabel: renderedSvg.deviceLabel,
   };
 }

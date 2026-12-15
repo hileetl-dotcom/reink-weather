@@ -49,7 +49,7 @@ import {
   type ForecastQueryFilter,
   type ForecastState,
 } from './views/ForecastDashboardView.js';
-import { KindleDisplayView } from './views/KindleDisplayView.js';
+import { EinkDevicesView } from './views/EinkDevicesView.js';
 import { ProvidersView } from './views/ProvidersView.js';
 import {
   ScheduleEventsView,
@@ -76,6 +76,7 @@ export function App() {
   const [scheduleEvents, setScheduleEvents] = useState<ScheduleEvent[]>([]);
   const [eventSourceFilter, setEventSourceFilter] = useState<EventSourceFilter>('all');
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
+  const [einkDevicesCount, setEinkDevicesCount] = useState<number | undefined>(undefined);
   const [forecast, setForecast] = useState<ForecastState>({ kind: 'idle' });
   const [forecastFilter, setForecastFilter] = useState<ForecastQueryFilter>({
     countyId: '',
@@ -368,8 +369,9 @@ export function App() {
       scheduleEvents: scheduleEvents.length,
       enabledProviders: providers.filter((p) => p.enabled).length,
       totalProviders: providers.length,
+      einkDevices: einkDevicesCount,
     }),
-    [defaultLocations.length, providers, scheduleEvents.length],
+    [defaultLocations.length, einkDevicesCount, providers, scheduleEvents.length],
   );
 
   return (
@@ -441,7 +443,12 @@ export function App() {
           />
         )}
 
-        {activeSection === 'kindle' && <KindleDisplayView onNotify={showToast} />}
+        {activeSection === 'eink' && (
+          <EinkDevicesView
+            onNotify={showToast}
+            onDevicesCountChange={setEinkDevicesCount}
+          />
+        )}
       </AdminLayout>
 
       <Snackbar

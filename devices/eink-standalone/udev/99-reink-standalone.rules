@@ -1,0 +1,3 @@
+# ReInk Weather Standalone autostart (ADR-012) — non-invasive, zero /etc/init.d/rcS edits
+# Fires on rcS late `udevadm trigger` after /mnt/onboard is mounted and nickel is started.
+KERNEL=="loop0", ACTION=="add", ENV{STARTUP}!="1", RUN+="/usr/local/reink-weather/bin/reink-standalone-boot.sh"

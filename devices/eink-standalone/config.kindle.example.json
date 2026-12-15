@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "device": {
+    "platform": "kindle",
+    "profileId": "kindle-pw5",
+    "width": 1236,
+    "height": 1648,
+    "orientation": "landscape-right",
+    "fbinkBin": "/var/local/kmc/kindlehf/bin/fbink",
+    "fontPaths": [
+      "/var/local/reink-weather/fonts/NotoSansCJKtc-Subset-Medium.otf",
+      "/var/local/reink-weather/fonts/NotoSansCJKtc-Subset-Bold.otf"
+    ],
+    "frontlightLevel": 0,
+    "warmthLevel": null
+  },
+  "location": {
+    "id": "tw-taipei-daan",
+    "name": "臺北市大安區",
+    "countryCode": "TW",
+    "county": "臺北市",
+    "township": "大安區",
+    "lat": 25.0264,
+    "lon": 121.5435,
+    "cwaDataset3Day": "F-D0047-061"
+  },
+  "providers": {
+    "primaryProviderId": "cwa",
+    "openMeteo": {
+      "enabled": true,
+      "model": "best_match",
+      "drizzleMaxMm": 0.3,
+      "forecastDays": 4,
+      "timezone": "Asia/Taipei"
+    },
+    "cwa": {
+      "enabled": true,
+      "apiKey": "",
+      "fallbackDataset36h": "F-C0032-001"
+    }
+  },
+  "display": {
+    "forecastHours": 24,
+    "summaryMode": "smart_day",
+    "switchToTomorrowHour": 21,
+    "overnightEndHour": 6
+  },
+  "schedule": {
+    "refreshIntervalSeconds": 1800,
+    "nightSleepEnabled": true,
+    "nightStartHour": 23,
+    "nightEndHour": 7,
+    "timezoneOffsetMinutes": 480
+  },
+  "bootGuard": {
+    "restoreFlagPath": "/mnt/us/reink-weather/reink-restore"
+  },
+  "sync": {
+    "reloadOnConfigChange": true
+  }
+}

@@ -1,0 +1,551 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "id": "no-events-fallback-to-override",
+      "description": "No events in schedule snapshot; uses overrideLocation over static configLocation.",
+      "window": {
+        "startTime": "2026-12-15T06:00:00+08:00",
+        "endTime": "2026-12-15T22:00:00+08:00"
+      },
+      "configLocation": {
+        "id": "tw-taipei-daan",
+        "name": "臺北市大安區",
+        "countryCode": "TW",
+        "county": "臺北市",
+        "township": "大安區",
+        "lat": 25.0264,
+        "lon": 121.5435,
+        "cwaDataset3Day": "F-D0047-061"
+      },
+      "overrideLocation": {
+        "id": "tw-taichung-xitun",
+        "name": "臺中市西屯區",
+        "countryCode": "TW",
+        "county": "臺中市",
+        "township": "西屯區",
+        "lat": 24.1632,
+        "lon": 120.6406,
+        "cwaDataset3Day": "F-D0047-073"
+      },
+      "events": [],
+      "expected": {
+        "resolvedBy": "default",
+        "segments": [
+          {
+            "locationId": "tw-taichung-xitun",
+            "locationName": "臺中市西屯區",
+            "sourceType": "default",
+            "matchedEventId": null,
+            "matchedEventTitle": null,
+            "startTime": "2026-12-15T06:00:00+08:00",
+            "endTime": "2026-12-15T22:00:00+08:00"
+          }
+        ]
+      }
+    },
+    {
+      "id": "single-day-cross-region-mixed",
+      "description": "Default morning -> afternoon Hsinchu meeting -> default evening produces mixed segments.",
+      "window": {
+        "startTime": "2026-12-15T06:00:00+08:00",
+        "endTime": "2026-12-15T22:00:00+08:00"
+      },
+      "configLocation": {
+        "id": "tw-taipei-daan",
+        "name": "臺北市大安區",
+        "countryCode": "TW",
+        "county": "臺北市",
+        "township": "大安區",
+        "lat": 25.0264,
+        "lon": 121.5435,
+        "cwaDataset3Day": "F-D0047-061"
+      },
+      "overrideLocation": null,
+      "events": [
+        {
+          "id": "evt-hsinchu-meeting",
+          "title": "新竹客戶會議",
+          "startTime": "2026-12-15T13:00:00+08:00",
+          "endTime": "2026-12-15T18:00:00+08:00",
+          "updatedAt": "2026-12-15T08:00:00+08:00",
+          "location": {
+            "id": "tw-hsinchu-east",
+            "name": "新竹市東區",
+            "countryCode": "TW",
+            "county": "新竹市",
+            "township": "東區",
+            "lat": 24.8039,
+            "lon": 120.9968,
+            "cwaDataset3Day": "F-D0047-053"
+          }
+        }
+      ],
+      "expected": {
+        "resolvedBy": "mixed",
+        "segments": [
+          {
+            "locationId": "tw-taipei-daan",
+            "locationName": "臺北市大安區",
+            "sourceType": "default",
+            "matchedEventId": null,
+            "matchedEventTitle": null,
+            "startTime": "2026-12-15T06:00:00+08:00",
+            "endTime": "2026-12-15T13:00:00+08:00"
+          },
+          {
+            "locationId": "tw-hsinchu-east",
+            "locationName": "新竹市東區",
+            "sourceType": "schedule",
+            "matchedEventId": "evt-hsinchu-meeting",
+            "matchedEventTitle": "新竹客戶會議",
+            "startTime": "2026-12-15T13:00:00+08:00",
+            "endTime": "2026-12-15T18:00:00+08:00"
+          },
+          {
+            "locationId": "tw-taipei-daan",
+            "locationName": "臺北市大安區",
+            "sourceType": "default",
+            "matchedEventId": null,
+            "matchedEventTitle": null,
+            "startTime": "2026-12-15T18:00:00+08:00",
+            "endTime": "2026-12-15T22:00:00+08:00"
+          }
+        ]
+      }
+    },
+    {
+      "id": "full-window-schedule-coverage",
+      "description": "Multi-day trip spanning beyond the query window clips cleanly and resolves purely by schedule.",
+      "window": {
+        "startTime": "2026-12-15T06:00:00+08:00",
+        "endTime": "2026-12-15T22:00:00+08:00"
+      },
+      "configLocation": {
+        "id": "tw-taipei-daan",
+        "name": "臺北市大安區",
+        "countryCode": "TW",
+        "county": "臺北市",
+        "township": "大安區",
+        "lat": 25.0264,
+        "lon": 121.5435,
+        "cwaDataset3Day": "F-D0047-061"
+      },
+      "overrideLocation": null,
+      "events": [
+        {
+          "id": "evt-kaohsiung-trip",
+          "title": "高雄兩日出差",
+          "startTime": "2026-12-14T18:00:00+08:00",
+          "endTime": "2026-12-16T20:00:00+08:00",
+          "updatedAt": "2026-12-14T10:00:00+08:00",
+          "location": {
+            "id": "tw-kaohsiung-lingya",
+            "name": "高雄市苓雅區",
+            "countryCode": "TW",
+            "county": "高雄市",
+            "township": "苓雅區",
+            "lat": 22.6216,
+            "lon": 120.3065,
+            "cwaDataset3Day": "F-D0047-065"
+          }
+        }
+      ],
+      "expected": {
+        "resolvedBy": "schedule",
+        "segments": [
+          {
+            "locationId": "tw-kaohsiung-lingya",
+            "locationName": "高雄市苓雅區",
+            "sourceType": "schedule",
+            "matchedEventId": "evt-kaohsiung-trip",
+            "matchedEventTitle": "高雄兩日出差",
+            "startTime": "2026-12-15T06:00:00+08:00",
+            "endTime": "2026-12-15T22:00:00+08:00"
+          }
+        ]
+      }
+    },
+    {
+      "id": "overlap-precedence-shorter-and-updated-at",
+      "description": "Shorter event overrides longer event; equal-duration overlap prefers newer updatedAt.",
+      "window": {
+        "startTime": "2026-12-15T08:00:00+08:00",
+        "endTime": "2026-12-15T20:00:00+08:00"
+      },
+      "configLocation": {
+        "id": "tw-taipei-daan",
+        "name": "臺北市大安區",
+        "countryCode": "TW",
+        "county": "臺北市",
+        "township": "大安區",
+        "lat": 25.0264,
+        "lon": 121.5435,
+        "cwaDataset3Day": "F-D0047-061"
+      },
+      "overrideLocation": null,
+      "events": [
+        {
+          "id": "evt-all-day-taipei",
+          "title": "台北總部駐點",
+          "startTime": "2026-12-15T08:00:00+08:00",
+          "endTime": "2026-12-15T20:00:00+08:00",
+          "updatedAt": "2026-12-15T07:00:00+08:00",
+          "location": {
+            "id": "tw-taipei-xinyi",
+            "name": "臺北市信義區",
+            "countryCode": "TW",
+            "county": "臺北市",
+            "township": "信義區",
+            "lat": 25.033,
+            "lon": 121.5654,
+            "cwaDataset3Day": "F-D0047-061"
+          }
+        },
+        {
+          "id": "evt-short-taichung-older",
+          "title": "台中舊排程",
+          "startTime": "2026-12-15T10:00:00+08:00",
+          "endTime": "2026-12-15T12:00:00+08:00",
+          "updatedAt": "2026-12-15T07:30:00+08:00",
+          "location": {
+            "id": "tw-taichung-xitun",
+            "name": "臺中市西屯區",
+            "countryCode": "TW",
+            "county": "臺中市",
+            "township": "西屯區",
+            "lat": 24.1632,
+            "lon": 120.6406,
+            "cwaDataset3Day": "F-D0047-073"
+          }
+        },
+        {
+          "id": "evt-short-hsinchu-newer",
+          "title": "新竹緊急會議",
+          "startTime": "2026-12-15T10:00:00+08:00",
+          "endTime": "2026-12-15T12:00:00+08:00",
+          "updatedAt": "2026-12-15T08:15:00+08:00",
+          "location": {
+            "id": "tw-hsinchu-east",
+            "name": "新竹市東區",
+            "countryCode": "TW",
+            "county": "新竹市",
+            "township": "東區",
+            "lat": 24.8039,
+            "lon": 120.9968,
+            "cwaDataset3Day": "F-D0047-053"
+          }
+        }
+      ],
+      "expected": {
+        "resolvedBy": "schedule",
+        "segments": [
+          {
+            "locationId": "tw-taipei-xinyi",
+            "locationName": "臺北市信義區",
+            "sourceType": "schedule",
+            "matchedEventId": "evt-all-day-taipei",
+            "matchedEventTitle": "台北總部駐點",
+            "startTime": "2026-12-15T08:00:00+08:00",
+            "endTime": "2026-12-15T10:00:00+08:00"
+          },
+          {
+            "locationId": "tw-hsinchu-east",
+            "locationName": "新竹市東區",
+            "sourceType": "schedule",
+            "matchedEventId": "evt-short-hsinchu-newer",
+            "matchedEventTitle": "新竹緊急會議",
+            "startTime": "2026-12-15T10:00:00+08:00",
+            "endTime": "2026-12-15T12:00:00+08:00"
+          },
+          {
+            "locationId": "tw-taipei-xinyi",
+            "locationName": "臺北市信義區",
+            "sourceType": "schedule",
+            "matchedEventId": "evt-all-day-taipei",
+            "matchedEventTitle": "台北總部駐點",
+            "startTime": "2026-12-15T12:00:00+08:00",
+            "endTime": "2026-12-15T20:00:00+08:00"
+          }
+        ]
+      }
+    },
+    {
+      "id": "overlap-precedence-later-start-and-id-tiebreaker",
+      "description": "Equal duration & updatedAt prefers later startTime; identical startTime prefers lexicographically smaller id.",
+      "window": {
+        "startTime": "2026-12-15T09:00:00+08:00",
+        "endTime": "2026-12-15T15:00:00+08:00"
+      },
+      "configLocation": {
+        "id": "tw-taipei-daan",
+        "name": "臺北市大安區",
+        "countryCode": "TW",
+        "county": "臺北市",
+        "township": "大安區",
+        "lat": 25.0264,
+        "lon": 121.5435,
+        "cwaDataset3Day": "F-D0047-061"
+      },
+      "overrideLocation": null,
+      "events": [
+        {
+          "id": "evt-early-3h",
+          "title": "桃園早班",
+          "startTime": "2026-12-15T09:00:00+08:00",
+          "endTime": "2026-12-15T12:00:00+08:00",
+          "updatedAt": "2026-12-15T08:00:00+08:00",
+          "location": {
+            "id": "tw-taoyuan-zhongli",
+            "name": "桃園市中壢區",
+            "countryCode": "TW",
+            "county": "桃園市",
+            "township": "中壢區",
+            "lat": 24.9537,
+            "lon": 121.2258,
+            "cwaDataset3Day": "F-D0047-005"
+          }
+        },
+        {
+          "id": "evt-late-3h-b",
+          "title": "新竹中班 B",
+          "startTime": "2026-12-15T11:00:00+08:00",
+          "endTime": "2026-12-15T14:00:00+08:00",
+          "updatedAt": "2026-12-15T08:00:00+08:00",
+          "location": {
+            "id": "tw-hsinchu-east",
+            "name": "新竹市東區",
+            "countryCode": "TW",
+            "county": "新竹市",
+            "township": "東區",
+            "lat": 24.8039,
+            "lon": 120.9968,
+            "cwaDataset3Day": "F-D0047-053"
+          }
+        },
+        {
+          "id": "evt-late-3h-a",
+          "title": "臺南中班 A",
+          "startTime": "2026-12-15T11:00:00+08:00",
+          "endTime": "2026-12-15T14:00:00+08:00",
+          "updatedAt": "2026-12-15T08:00:00+08:00",
+          "location": {
+            "id": "tw-tainan-east",
+            "name": "臺南市東區",
+            "countryCode": "TW",
+            "county": "臺南市",
+            "township": "東區",
+            "lat": 22.9804,
+            "lon": 120.2275,
+            "cwaDataset3Day": "F-D0047-077"
+          }
+        }
+      ],
+      "expected": {
+        "resolvedBy": "mixed",
+        "segments": [
+          {
+            "locationId": "tw-taoyuan-zhongli",
+            "locationName": "桃園市中壢區",
+            "sourceType": "schedule",
+            "matchedEventId": "evt-early-3h",
+            "matchedEventTitle": "桃園早班",
+            "startTime": "2026-12-15T09:00:00+08:00",
+            "endTime": "2026-12-15T11:00:00+08:00"
+          },
+          {
+            "locationId": "tw-tainan-east",
+            "locationName": "臺南市東區",
+            "sourceType": "schedule",
+            "matchedEventId": "evt-late-3h-a",
+            "matchedEventTitle": "臺南中班 A",
+            "startTime": "2026-12-15T11:00:00+08:00",
+            "endTime": "2026-12-15T14:00:00+08:00"
+          },
+          {
+            "locationId": "tw-taipei-daan",
+            "locationName": "臺北市大安區",
+            "sourceType": "default",
+            "matchedEventId": null,
+            "matchedEventTitle": null,
+            "startTime": "2026-12-15T14:00:00+08:00",
+            "endTime": "2026-12-15T15:00:00+08:00"
+          }
+        ]
+      }
+    },
+    {
+      "id": "expired-future-and-invalid-events-ignored",
+      "description": "Expired events, far-future events outside window, and invalid start>=end events are safely ignored.",
+      "window": {
+        "startTime": "2026-12-15T08:00:00+08:00",
+        "endTime": "2026-12-15T20:00:00+08:00"
+      },
+      "configLocation": {
+        "id": "tw-taipei-daan",
+        "name": "臺北市大安區",
+        "countryCode": "TW",
+        "county": "臺北市",
+        "township": "大安區",
+        "lat": 25.0264,
+        "lon": 121.5435,
+        "cwaDataset3Day": "F-D0047-061"
+      },
+      "overrideLocation": null,
+      "events": [
+        {
+          "id": "evt-expired",
+          "title": "昨日過期行程",
+          "startTime": "2026-12-14T09:00:00+08:00",
+          "endTime": "2026-12-15T08:00:00+08:00",
+          "updatedAt": "2026-12-14T08:00:00+08:00",
+          "location": {
+            "id": "tw-hsinchu-east",
+            "name": "新竹市東區",
+            "countryCode": "TW",
+            "county": "新竹市",
+            "township": "東區",
+            "lat": 24.8039,
+            "lon": 120.9968,
+            "cwaDataset3Day": "F-D0047-053"
+          }
+        },
+        {
+          "id": "evt-future-outside",
+          "title": "明日視窗外行程",
+          "startTime": "2026-12-15T20:00:00+08:00",
+          "endTime": "2026-12-16T12:00:00+08:00",
+          "updatedAt": "2026-12-14T08:00:00+08:00",
+          "location": {
+            "id": "tw-kaohsiung-lingya",
+            "name": "高雄市苓雅區",
+            "countryCode": "TW",
+            "county": "高雄市",
+            "township": "苓雅區",
+            "lat": 22.6216,
+            "lon": 120.3065,
+            "cwaDataset3Day": "F-D0047-065"
+          }
+        },
+        {
+          "id": "evt-invalid-range",
+          "title": "時間錯置行程",
+          "startTime": "2026-12-15T15:00:00+08:00",
+          "endTime": "2026-12-15T14:00:00+08:00",
+          "updatedAt": "2026-12-14T08:00:00+08:00",
+          "location": {
+            "id": "tw-taichung-xitun",
+            "name": "臺中市西屯區",
+            "countryCode": "TW",
+            "county": "臺中市",
+            "township": "西屯區",
+            "lat": 24.1632,
+            "lon": 120.6406,
+            "cwaDataset3Day": "F-D0047-073"
+          }
+        }
+      ],
+      "expected": {
+        "resolvedBy": "default",
+        "segments": [
+          {
+            "locationId": "tw-taipei-daan",
+            "locationName": "臺北市大安區",
+            "sourceType": "default",
+            "matchedEventId": null,
+            "matchedEventTitle": null,
+            "startTime": "2026-12-15T08:00:00+08:00",
+            "endTime": "2026-12-15T20:00:00+08:00"
+          }
+        ]
+      }
+    },
+    {
+      "id": "adjacent-same-target-merged",
+      "description": "Longer lower-priority event splits boundary timestamps inside a shorter winning event, which merges back into one contiguous segment.",
+      "window": {
+        "startTime": "2026-12-15T08:00:00+08:00",
+        "endTime": "2026-12-15T20:00:00+08:00"
+      },
+      "configLocation": {
+        "id": "tw-taipei-daan",
+        "name": "臺北市大安區",
+        "countryCode": "TW",
+        "county": "臺北市",
+        "township": "大安區",
+        "lat": 25.0264,
+        "lon": 121.5435,
+        "cwaDataset3Day": "F-D0047-061"
+      },
+      "overrideLocation": null,
+      "events": [
+        {
+          "id": "evt-winner-6h",
+          "title": "台中專案研討",
+          "startTime": "2026-12-15T10:00:00+08:00",
+          "endTime": "2026-12-15T16:00:00+08:00",
+          "updatedAt": "2026-12-15T08:00:00+08:00",
+          "location": {
+            "id": "tw-taichung-xitun",
+            "name": "臺中市西屯區",
+            "countryCode": "TW",
+            "county": "臺中市",
+            "township": "西屯區",
+            "lat": 24.1632,
+            "lon": 120.6406,
+            "cwaDataset3Day": "F-D0047-073"
+          }
+        },
+        {
+          "id": "evt-loser-10h",
+          "title": "北部彈性待命",
+          "startTime": "2026-12-15T12:00:00+08:00",
+          "endTime": "2026-12-15T22:00:00+08:00",
+          "updatedAt": "2026-12-15T09:00:00+08:00",
+          "location": {
+            "id": "tw-newtaipei-banqiao",
+            "name": "新北市板橋區",
+            "countryCode": "TW",
+            "county": "新北市",
+            "township": "板橋區",
+            "lat": 25.0119,
+            "lon": 121.4628,
+            "cwaDataset3Day": "F-D0047-069"
+          }
+        }
+      ],
+      "expected": {
+        "resolvedBy": "mixed",
+        "segments": [
+          {
+            "locationId": "tw-taipei-daan",
+            "locationName": "臺北市大安區",
+            "sourceType": "default",
+            "matchedEventId": null,
+            "matchedEventTitle": null,
+            "startTime": "2026-12-15T08:00:00+08:00",
+            "endTime": "2026-12-15T10:00:00+08:00"
+          },
+          {
+            "locationId": "tw-taichung-xitun",
+            "locationName": "臺中市西屯區",
+            "sourceType": "schedule",
+            "matchedEventId": "evt-winner-6h",
+            "matchedEventTitle": "台中專案研討",
+            "startTime": "2026-12-15T10:00:00+08:00",
+            "endTime": "2026-12-15T16:00:00+08:00"
+          },
+          {
+            "locationId": "tw-newtaipei-banqiao",
+            "locationName": "新北市板橋區",
+            "sourceType": "schedule",
+            "matchedEventId": "evt-loser-10h",
+            "matchedEventTitle": "北部彈性待命",
+            "startTime": "2026-12-15T16:00:00+08:00",
+            "endTime": "2026-12-15T20:00:00+08:00"
+          }
+        ]
+      }
+    }
+  ]
+}

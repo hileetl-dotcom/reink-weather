@@ -2,6 +2,15 @@ import {
   ApiErrorResponseSchema,
   DefaultLocationSchema,
   DefaultLocationsListResponseSchema,
+  EinkDeviceKioskResponseSchema,
+  EinkDeviceLightResponseSchema,
+  EinkDevicePullStartResponseSchema,
+  EinkDevicePullStopResponseSchema,
+  EinkDevicePushResponseSchema,
+  EinkDeviceResponseSchema,
+  EinkDeviceRestoreResponseSchema,
+  EinkDeviceStatusSchema,
+  EinkDevicesListResponseSchema,
   HealthResponseSchema,
   KindleDeviceStatusSchema,
   KindleFrontlightResponseSchema,
@@ -16,10 +25,32 @@ import {
   ProviderConfigsListResponseSchema,
   ScheduleEventSchema,
   ScheduleEventsListResponseSchema,
+  StandaloneDeployResponseSchema,
+  StandaloneDeviceStateResponseSchema,
+  StandalonePreflightResponseSchema,
+  StandaloneRestoreResponseSchema,
+  StandaloneSyncScheduleResponseSchema,
   SynthesizedForecastResponseSchema,
   type CreateDefaultLocationRequest,
+  type CreateEinkDeviceRequest,
   type CreateScheduleEventRequest,
   type DefaultLocation,
+  type EinkDeviceKioskRequest,
+  type EinkDeviceKioskResponse,
+  type EinkDeviceLightRequest,
+  type EinkDeviceLightResponse,
+  type EinkDevicePullStartRequest,
+  type EinkDevicePullStartResponse,
+  type EinkDevicePullStopRequest,
+  type EinkDevicePullStopResponse,
+  type EinkDevicePushRequest,
+  type EinkDevicePushResponse,
+  type EinkDeviceResponse,
+  type EinkDeviceRestoreRequest,
+  type EinkDeviceRestoreResponse,
+  type EinkDeviceStatus,
+  type EinkDevicesListResponse,
+  type EinkOrientation,
   type EventSource,
   type HealthResponse,
   type KindleDeviceStatus,
@@ -40,8 +71,18 @@ import {
   type LocationRef,
   type ProviderConfig,
   type ScheduleEvent,
+  type StandaloneDeployRequest,
+  type StandaloneDeployResponse,
+  type StandaloneDeviceStateResponse,
+  type StandalonePreflightRequest,
+  type StandalonePreflightResponse,
+  type StandaloneRestoreRequest,
+  type StandaloneRestoreResponse,
+  type StandaloneSyncScheduleRequest,
+  type StandaloneSyncScheduleResponse,
   type SynthesizedForecastResponse,
   type UpdateDefaultLocationRequest,
+  type UpdateEinkDeviceRequest,
   type UpdateKindleSettingsRequest,
   type UpdateProviderConfigRequest,
   type UpdateScheduleEventRequest,
@@ -412,4 +453,263 @@ export function buildKindlePreviewUrl(options: KindlePreviewUrlOptions = {}): st
     t: options.cacheBuster !== undefined ? String(options.cacheBuster) : undefined,
   });
   return `/api/render/kindle.png${query}`;
+}
+
+// ===== 多品牌電子紙裝置管理 API（ADR-011） =====
+
+export async function fetchEinkDevices(
+  fetchImpl: typeof fetch = fetch,
+): Promise<EinkDevicesListResponse> {
+  return requestJson(fetchImpl, '/api/eink/devices', EinkDevicesListResponseSchema);
+}
+
+export async function createEinkDevice(
+  input: CreateEinkDeviceRequest,
+  fetchImpl: typeof fetch = fetch,
+): Promise<EinkDeviceResponse> {
+  return requestJson(fetchImpl, '/api/eink/devices', EinkDeviceResponseSchema, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updateEinkDevice(
+  id: string,
+  input: UpdateEinkDeviceRequest,
+  fetchImpl: typeof fetch = fetch,
+): Promise<EinkDeviceResponse> {
+  return requestJson(
+    fetchImpl,
+    `/api/eink/devices/${encodeURIComponent(id)}`,
+    EinkDeviceResponseSchema,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function deleteEinkDevice(
+  id: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  await requestVoid(fetchImpl, `/api/eink/devices/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function fetchEinkDeviceStatus(
+  id: string,
+  host?: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<EinkDeviceStatus> {
+  const query = buildQueryString({ host });
+  return requestJson(
+    fetchImpl,
+    `/api/eink/devices/${encodeURIComponent(id)}/status${query}`,
+    EinkDeviceStatusSchema,
+  );
+}
+
+export async function pushEinkDevice(
+  id: string,
+  input: EinkDevicePushRequest = {},
+  fetchImpl: typeof fetch = fetch,
+): Promise<EinkDevicePushResponse> {
+  return requestJson(
+    fetchImpl,
+    `/api/eink/devices/${encodeURIComponent(id)}/push`,
+    EinkDevicePushResponseSchema,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function enterEinkDeviceKiosk(
+  id: string,
+  input: EinkDeviceKioskRequest = {},
+  fetchImpl: typeof fetch = fetch,
+): Promise<EinkDeviceKioskResponse> {
+  return requestJson(
+    fetchImpl,
+    `/api/eink/devices/${encodeURIComponent(id)}/kiosk`,
+    EinkDeviceKioskResponseSchema,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function restoreEinkDevice(
+  id: string,
+  input: EinkDeviceRestoreRequest = {},
+  fetchImpl: typeof fetch = fetch,
+): Promise<EinkDeviceRestoreResponse> {
+  return requestJson(
+    fetchImpl,
+    `/api/eink/devices/${encodeURIComponent(id)}/restore`,
+    EinkDeviceRestoreResponseSchema,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function setEinkDeviceLight(
+  id: string,
+  input: EinkDeviceLightRequest,
+  fetchImpl: typeof fetch = fetch,
+): Promise<EinkDeviceLightResponse> {
+  return requestJson(
+    fetchImpl,
+    `/api/eink/devices/${encodeURIComponent(id)}/light`,
+    EinkDeviceLightResponseSchema,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function startEinkDevicePull(
+  id: string,
+  input: EinkDevicePullStartRequest = {},
+  fetchImpl: typeof fetch = fetch,
+): Promise<EinkDevicePullStartResponse> {
+  return requestJson(
+    fetchImpl,
+    `/api/eink/devices/${encodeURIComponent(id)}/pull/start`,
+    EinkDevicePullStartResponseSchema,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function stopEinkDevicePull(
+  id: string,
+  input: EinkDevicePullStopRequest = {},
+  fetchImpl: typeof fetch = fetch,
+): Promise<EinkDevicePullStopResponse> {
+  return requestJson(
+    fetchImpl,
+    `/api/eink/devices/${encodeURIComponent(id)}/pull/stop`,
+    EinkDevicePullStopResponseSchema,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export interface EinkPreviewUrlOptions {
+  deviceId?: string;
+  device?: string;
+  width?: number;
+  height?: number;
+  orientation?: EinkOrientation;
+  hours?: number;
+  locationId?: string;
+  refresh?: boolean;
+  cacheBuster?: number | string;
+}
+
+export function buildEinkPreviewUrl(options: EinkPreviewUrlOptions = {}): string {
+  const query = buildQueryString({
+    deviceId: options.deviceId,
+    device: options.device,
+    width: options.width !== undefined ? String(options.width) : undefined,
+    height: options.height !== undefined ? String(options.height) : undefined,
+    preview: true,
+    orientation: options.orientation,
+    hours: options.hours !== undefined ? String(options.hours) : undefined,
+    locationId: options.locationId,
+    refresh: options.refresh ? true : undefined,
+    t: options.cacheBuster !== undefined ? String(options.cacheBuster) : undefined,
+  });
+  return `/api/render/eink.png${query}`;
+}
+
+// ===== Standalone 無伺服器獨立運作模式 API（ADR-012 / SESSION-020） =====
+
+export async function runEinkDeviceStandalonePreflight(
+  id: string,
+  input: Partial<StandalonePreflightRequest> = {},
+  fetchImpl: typeof fetch = fetch,
+): Promise<StandalonePreflightResponse> {
+  return requestJson(
+    fetchImpl,
+    `/api/eink/devices/${encodeURIComponent(id)}/standalone/preflight`,
+    StandalonePreflightResponseSchema,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function fetchEinkDeviceStandaloneStatus(
+  id: string,
+  host?: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<StandaloneDeviceStateResponse> {
+  const query = buildQueryString({ host });
+  return requestJson(
+    fetchImpl,
+    `/api/eink/devices/${encodeURIComponent(id)}/standalone/status${query}`,
+    StandaloneDeviceStateResponseSchema,
+  );
+}
+
+export async function deployEinkDeviceStandalone(
+  id: string,
+  input: Partial<StandaloneDeployRequest> = {},
+  fetchImpl: typeof fetch = fetch,
+): Promise<StandaloneDeployResponse> {
+  return requestJson(
+    fetchImpl,
+    `/api/eink/devices/${encodeURIComponent(id)}/standalone/deploy`,
+    StandaloneDeployResponseSchema,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function restoreEinkDeviceStandalone(
+  id: string,
+  input: Partial<StandaloneRestoreRequest> = {},
+  fetchImpl: typeof fetch = fetch,
+): Promise<StandaloneRestoreResponse> {
+  return requestJson(
+    fetchImpl,
+    `/api/eink/devices/${encodeURIComponent(id)}/standalone/restore`,
+    StandaloneRestoreResponseSchema,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function syncEinkDeviceStandaloneSchedule(
+  id: string,
+  input: Partial<StandaloneSyncScheduleRequest> = {},
+  fetchImpl: typeof fetch = fetch,
+): Promise<StandaloneSyncScheduleResponse> {
+  return requestJson(
+    fetchImpl,
+    `/api/eink/devices/${encodeURIComponent(id)}/standalone/sync-schedule`,
+    StandaloneSyncScheduleResponseSchema,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
 }

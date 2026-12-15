@@ -3,8 +3,19 @@ import {
   ApiErrorResponseSchema,
   CWA_COUNTY_DATASET_IDS,
   CreateDefaultLocationRequestSchema,
+  CreateEinkDeviceRequestSchema,
   CreateScheduleEventRequestSchema,
+  DEFAULT_EINK_DEVICE_PROFILE_ID,
+  DEFAULT_EINK_KINDLE_DEVICE_ID,
   DefaultLocationSchema,
+  EINK_DEVICE_DRIVERS,
+  EINK_DEVICE_PROFILES,
+  EinkDeviceCapabilitiesSchema,
+  EinkDeviceLightRequestSchema,
+  EinkDeviceProfileSchema,
+  EinkDeviceProfilesListResponseSchema,
+  EinkDeviceStatusSchema,
+  UpdateEinkDeviceRequestSchema,
   KindleDeviceStatusSchema,
   KindleFrontlightRequestSchema,
   KindleKioskRequestSchema,
@@ -18,6 +29,12 @@ import {
   NormalizedForecastSlotSchema,
   ProviderConfigSchema,
   ScheduleEventSchema,
+  StandaloneDeployRequestSchema,
+  StandaloneDeviceStateResponseSchema,
+  StandalonePreflightRequestSchema,
+  StandaloneRestoreResponseSchema,
+  StandaloneSyncScheduleRequestSchema,
+  StandaloneSyncScheduleResponseSchema,
   SynthesizedForecastResponseSchema,
   TAIWAN_COUNTIES,
   TAIWAN_LOCATIONS,
@@ -27,6 +44,7 @@ import {
   UpdateProviderConfigRequestSchema,
   UpdateScheduleEventRequestSchema,
   findCwaCountyDatasets,
+  findEinkDeviceProfileById,
   findTaiwanCountyById,
   findTaiwanCountyByName,
   findTaiwanLocationById,
@@ -34,7 +52,11 @@ import {
   findTaiwanTownshipById,
   findTaiwanTownshipByName,
   findTaiwanTownshipsByCounty,
+  getDefaultEinkDeviceProfile,
+  getDefaultProfileForDriver,
+  getEinkDriverCapabilities,
   normalizeTaiwanCountyName,
+  resolveEinkDeviceDimensions,
 } from '../src/index.js';
 
 describe('@weather/shared - TAIWAN_COUNTIES', () => {
@@ -429,5 +451,235 @@ describe('@weather/shared - Zod schemas', () => {
         reason: 'server_stop',
       }).event,
     ).toBe('stopped');
+  });
+
+  it('defines valid e-ink device profiles including Kindle PW5 and Kobo Clara 2E', () => {
+    expect(DEFAULT_EINK_DEVICE_PROFILE_ID).toBe('kindle-pw5');
+    expect(getDefaultEinkDeviceProfile().id).toBe('kindle-pw5');
+
+    const ids = new Set<string>();
+    for (const profile of EINK_DEVICE_PROFILES) {
+      const parsed = EinkDeviceProfileSchema.parse(profile);
+      expect(parsed.portraitWidth).toBeLessThanOrEqual(parsed.portraitHeight);
+      ids.add(parsed.id);
+    }
+    expect(ids.size).toBe(EINK_DEVICE_PROFILES.length);
+
+    const clara = findEinkDeviceProfileById(' KOBO-CLARA-2E ');
+    expect(clara).toMatchObject({
+      id: 'kobo-clara-2e',
+      brand: 'kobo',
+      portraitWidth: 1072,
+      portraitHeight: 1448,
+      ppi: 300,
+    });
+    expect(findEinkDeviceProfileById('nonexistent-device')).toBeUndefined();
+
+    const listResponse = EinkDeviceProfilesListResponseSchema.parse({
+      defaultProfileId: DEFAULT_EINK_DEVICE_PROFILE_ID,
+      items: [...EINK_DEVICE_PROFILES],
+    });
+    expect(listResponse.items.length).toBeGreaterThanOrEqual(5);
+  });
+
+  it('validates multi-brand e-ink device schemas, capabilities, and dimension resolvers (ADR-011)', () => {
+    expect(DEFAULT_EINK_KINDLE_DEVICE_ID).toBe('kindle-default');
+    expect(EINK_DEVICE_DRIVERS).toEqual(['kindle', 'kobo', 'generic-pull']);
+
+    const kindleCaps = EinkDeviceCapabilitiesSchema.parse(getEinkDriverCapabilities('kindle'));
+    expect(kindleCaps).toMatchObject({
+      canSshControl: true,
+      canPush: true,
+      canPullDeploy: true,
+      canHotRestore: false,
+      frontlightMax: 24,
+      canWarmth: false,
+      canStandaloneDeploy: true,
+      canStandaloneAutostart: false,
+    });
+
+    const koboCaps = EinkDeviceCapabilitiesSchema.parse(getEinkDriverCapabilities('kobo'));
+    expect(koboCaps).toMatchObject({
+      canSshControl: true,
+      canPush: true,
+      canPullDeploy: true,
+      canHotRestore: true,
+      frontlightMax: 100,
+      canWarmth: true,
+      warmthMin: 0,
+      warmthMax: 10,
+      canStandaloneDeploy: true,
+      canStandaloneAutostart: true,
+    });
+
+    const genericCaps = EinkDeviceCapabilitiesSchema.parse(
+      getEinkDriverCapabilities('generic-pull'),
+    );
+    expect(genericCaps).toMatchObject({
+      canSshControl: false,
+      canPush: false,
+      canPullDeploy: false,
+      canKiosk: false,
+      canFrontlight: false,
+      canStandaloneDeploy: false,
+      canStandaloneAutostart: false,
+    });
+
+    expect(getDefaultProfileForDriver('kindle')).toBe('kindle-pw5');
+    expect(getDefaultProfileForDriver('kobo')).toBe('kobo-clara-2e');
+    expect(getDefaultProfileForDriver('generic-pull')).toBe('eink-6in-300');
+
+    expect(resolveEinkDeviceDimensions({ deviceProfileId: 'kobo-clara-2e' })).toMatchObject({
+      portraitWidth: 1072,
+      portraitHeight: 1448,
+      label: 'Kobo Clara 2E',
+    });
+    expect(
+      resolveEinkDeviceDimensions({
+        deviceProfileId: 'custom',
+        customWidth: 800,
+        customHeight: 1200,
+      }),
+    ).toEqual({
+      portraitWidth: 800,
+      portraitHeight: 1200,
+      label: '自訂 (800×1200)',
+    });
+
+    expect(
+      CreateEinkDeviceRequestSchema.safeParse({
+        name: 'Custom Bad',
+        driver: 'generic-pull',
+        deviceProfileId: 'custom',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      CreateEinkDeviceRequestSchema.parse({
+        name: 'Kobo Clara 2E',
+        driver: 'kobo',
+        sshHost: 'kobo',
+        frontlight: 35,
+        warmth: 7,
+      }).warmth,
+    ).toBe(7);
+
+    expect(UpdateEinkDeviceRequestSchema.safeParse({}).success).toBe(false);
+    expect(EinkDeviceLightRequestSchema.safeParse({}).success).toBe(false);
+    expect(EinkDeviceLightRequestSchema.safeParse({ light: 50, warmth: 8 }).success).toBe(true);
+
+    const koboStatus = EinkDeviceStatusSchema.parse({
+      deviceId: 'kobo-clara',
+      driver: 'kobo',
+      host: 'kobo',
+      connected: true,
+      checkedAt: '2026-12-14T19:00:00+08:00',
+      firmwareVersion: 'Kobo 4.38.23852',
+      batteryLevel: 88,
+      isCharging: false,
+      frontlight: 20,
+      frontlightMax: 100,
+      warmth: 9,
+      warmthMax: 10,
+      nativeUiRunning: true,
+      nativeUiLabel: 'nickel / sickel',
+      fbinkAvailable: true,
+      ntxIoAvailable: true,
+      wifiModule: 'moal',
+      mode: 'normal',
+    });
+    expect(koboStatus.warmth).toBe(9);
+
+    const defaultPreflight = StandalonePreflightRequestSchema.parse({});
+    expect(defaultPreflight.mode).toBe('production');
+
+    const defaultDeploy = StandaloneDeployRequestSchema.parse({});
+    expect(defaultDeploy.mode).toBe('production');
+    expect(defaultDeploy.installAutostart).toBe(false);
+    expect(defaultDeploy.syncScheduleOnDeploy).toBe(true);
+    expect(defaultDeploy.scheduleHorizonDays).toBe(14);
+
+    // ADR-013 Schedule Sync schemas
+    const defaultSyncReq = StandaloneSyncScheduleRequestSchema.parse({});
+    expect(defaultSyncReq).toMatchObject({
+      horizonDays: 14,
+      maxEvents: 60,
+      triggerReload: true,
+    });
+    expect(StandaloneSyncScheduleRequestSchema.safeParse({ horizonDays: 31 }).success).toBe(false);
+    expect(StandaloneSyncScheduleRequestSchema.safeParse({ maxEvents: 61 }).success).toBe(false);
+
+    const syncRes = StandaloneSyncScheduleResponseSchema.parse({
+      ok: true,
+      deviceId: 'kobo-clara',
+      driver: 'kobo',
+      platform: 'kobo',
+      host: 'kobo',
+      remoteScheduleFile: '/mnt/onboard/.adds/reink-weather/schedule.json',
+      syncedAt: '2026-12-15T09:55:00+08:00',
+      horizonDays: 14,
+      overrideLocation: {
+        id: 'tw-taipei-daan',
+        name: '臺北市大安區',
+        county: '臺北市',
+        township: '大安區',
+        countryCode: 'TW',
+        lat: 25.0264,
+        lon: 121.5435,
+        cwaDataset3Day: 'F-D0047-061',
+      },
+      syncedEventCount: 1,
+      syncedEvents: [
+        {
+          id: 'evt-1',
+          title: '新竹會議',
+          startTime: '2026-12-15T13:00:00+08:00',
+          endTime: '2026-12-15T18:00:00+08:00',
+          locationName: '新竹市東區',
+        },
+      ],
+      skippedEvents: [],
+      daemonRunning: true,
+      sighupSent: true,
+      message: '已同步',
+    });
+    expect(syncRes.sighupSent).toBe(true);
+
+    const stateWithSched = StandaloneDeviceStateResponseSchema.parse({
+      ok: true,
+      deviceId: 'kobo-clara',
+      driver: 'kobo',
+      host: 'kobo',
+      installed: true,
+      binaryPath: '/usr/local/reink-weather/bin/reink-standalone',
+      running: true,
+      autostartInstalled: false,
+      hasConfig: true,
+      hasCwaApiKey: false,
+      cwaKeyConfiguredOnServer: false,
+      scheduleSynced: true,
+      scheduleSyncedAt: '2026-12-15T09:55:00+08:00',
+      scheduleOverrideLocationName: '臺北市大安區',
+      scheduleEventCount: 2,
+      scheduleUpcomingEventCount: 1,
+      checkedAt: '2026-12-15T10:00:00+08:00',
+    });
+    expect(stateWithSched.scheduleSynced).toBe(true);
+    expect(stateWithSched.scheduleUpcomingEventCount).toBe(1);
+
+    const restoreRes = StandaloneRestoreResponseSchema.parse({
+      ok: true,
+      deviceId: 'kobo-clara',
+      driver: 'kobo',
+      host: 'kobo',
+      autostartRemoved: true,
+      apiKeyWiped: true,
+      scheduleRemoved: true,
+      configDeleted: false,
+      hotRestored: true,
+      message: 'ok',
+      restoredAt: '2026-12-15T10:05:00+08:00',
+    });
+    expect(restoreRes.scheduleRemoved).toBe(true);
   });
 });

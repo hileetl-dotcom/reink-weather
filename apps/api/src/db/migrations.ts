@@ -141,6 +141,121 @@ export const DATABASE_MIGRATIONS: readonly DatabaseMigration[] = [
       ALTER TABLE kindle_settings ADD COLUMN pull_last_stop_reason TEXT;
     `,
   },
+  {
+    version: 4,
+    name: '004_eink_devices',
+    sql: `
+      CREATE TABLE IF NOT EXISTS eink_devices (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        driver TEXT NOT NULL CHECK (driver IN ('kindle', 'kobo', 'generic-pull')),
+        device_profile_id TEXT NOT NULL DEFAULT 'kindle-pw5',
+        custom_width INTEGER CHECK (custom_width IS NULL OR (custom_width >= 400 AND custom_width <= 3000)),
+        custom_height INTEGER CHECK (custom_height IS NULL OR (custom_height >= 400 AND custom_height <= 3000)),
+        ssh_host TEXT,
+        fbink_bin TEXT,
+        remote_dir TEXT,
+        orientation TEXT NOT NULL DEFAULT 'landscape-right'
+          CHECK (orientation IN ('landscape-right', 'landscape-left', 'portrait')),
+        location_id TEXT,
+        hours INTEGER NOT NULL DEFAULT 36 CHECK (hours > 0 AND hours <= 168),
+        frontlight INTEGER NOT NULL DEFAULT 0 CHECK (frontlight >= 0 AND frontlight <= 100),
+        warmth INTEGER CHECK (warmth IS NULL OR (warmth >= 0 AND warmth <= 10)),
+        operation_mode TEXT NOT NULL DEFAULT 'push'
+          CHECK (operation_mode IN ('push', 'pull', 'standalone')),
+        auto_push_enabled INTEGER NOT NULL DEFAULT 0 CHECK (auto_push_enabled IN (0, 1)),
+        auto_push_interval_minutes INTEGER NOT NULL DEFAULT 15
+          CHECK (auto_push_interval_minutes >= 1 AND auto_push_interval_minutes <= 1440),
+        prevent_sleep_on_push INTEGER NOT NULL DEFAULT 0 CHECK (prevent_sleep_on_push IN (0, 1)),
+        last_pushed_at TEXT,
+        last_push_error TEXT,
+        pull_state TEXT NOT NULL DEFAULT 'idle'
+          CHECK (pull_state IN ('idle', 'active', 'stopping')),
+        pull_server_urls_json TEXT NOT NULL DEFAULT '[]',
+        pull_interval_seconds INTEGER NOT NULL DEFAULT 1800
+          CHECK (pull_interval_seconds >= 15 AND pull_interval_seconds <= 86400),
+        pull_night_sleep_enabled INTEGER NOT NULL DEFAULT 1 CHECK (pull_night_sleep_enabled IN (0, 1)),
+        pull_night_start_hour INTEGER NOT NULL DEFAULT 23
+          CHECK (pull_night_start_hour >= 0 AND pull_night_start_hour <= 23),
+        pull_night_end_hour INTEGER NOT NULL DEFAULT 7
+          CHECK (pull_night_end_hour >= 0 AND pull_night_end_hour <= 23),
+        pull_show_footer_status INTEGER NOT NULL DEFAULT 1 CHECK (pull_show_footer_status IN (0, 1)),
+        pull_max_failures INTEGER NOT NULL DEFAULT 5
+          CHECK (pull_max_failures >= 1 AND pull_max_failures <= 20),
+        pull_stop_on_usb_replug INTEGER NOT NULL DEFAULT 1 CHECK (pull_stop_on_usb_replug IN (0, 1)),
+        pull_last_heartbeat_at TEXT,
+        pull_battery_level INTEGER,
+        pull_is_charging INTEGER,
+        pull_usb_online INTEGER,
+        pull_last_mode TEXT,
+        pull_cycle_count INTEGER,
+        pull_wifi_reconnect_seconds INTEGER,
+        pull_expected_next_wake_at TEXT,
+        pull_last_action TEXT,
+        pull_consecutive_successes INTEGER NOT NULL DEFAULT 0,
+        pull_consecutive_failures INTEGER NOT NULL DEFAULT 0,
+        pull_last_error TEXT,
+        pull_last_stopped_at TEXT,
+        pull_last_stop_reason TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_eink_devices_created_at
+        ON eink_devices (created_at ASC);
+
+      INSERT OR IGNORE INTO eink_devices (
+        id, name, driver, device_profile_id,
+        ssh_host, orientation, hours, frontlight, operation_mode,
+        auto_push_enabled, auto_push_interval_minutes, prevent_sleep_on_push,
+        last_pushed_at, last_push_error,
+        pull_state, pull_server_urls_json, pull_interval_seconds,
+        pull_night_sleep_enabled, pull_night_start_hour, pull_night_end_hour,
+        pull_show_footer_status, pull_max_failures, pull_stop_on_usb_replug,
+        pull_last_heartbeat_at, pull_battery_level, pull_is_charging, pull_usb_online,
+        pull_last_mode, pull_cycle_count, pull_wifi_reconnect_seconds,
+        pull_expected_next_wake_at, pull_last_action,
+        pull_consecutive_successes, pull_consecutive_failures, pull_last_error,
+        pull_last_stopped_at, pull_last_stop_reason,
+        created_at, updated_at
+      )
+      SELECT
+        'kindle-default', 'Kindle Paperwhite 5', 'kindle', 'kindle-pw5',
+        host, orientation, hours, frontlight,
+        CASE WHEN pull_state != 'idle' THEN 'pull' ELSE 'push' END,
+        auto_push_enabled, auto_push_interval_minutes, prevent_sleep_on_push,
+        last_pushed_at, last_push_error,
+        pull_state, pull_server_urls_json, pull_interval_seconds,
+        pull_night_sleep_enabled, pull_night_start_hour, pull_night_end_hour,
+        pull_show_footer_status, pull_max_failures, pull_stop_on_usb_replug,
+        pull_last_heartbeat_at, pull_battery_level, pull_is_charging, pull_usb_online,
+        pull_last_mode, pull_cycle_count, pull_wifi_reconnect_seconds,
+        pull_expected_next_wake_at, pull_last_action,
+        pull_consecutive_successes, pull_consecutive_failures, pull_last_error,
+        pull_last_stopped_at, pull_last_stop_reason,
+        updated_at, updated_at
+      FROM kindle_settings
+      WHERE id = 1;
+    `,
+  },
+  {
+    version: 5,
+    name: '005_eink_device_ssh_endpoints',
+    sql: `
+      ALTER TABLE eink_devices ADD COLUMN ssh_wifi_host TEXT;
+      ALTER TABLE eink_devices ADD COLUMN ssh_usb_host TEXT;
+
+      UPDATE eink_devices
+      SET ssh_usb_host = ssh_host
+      WHERE ssh_host IS NOT NULL
+        AND lower(ssh_host) LIKE '%usb%';
+
+      UPDATE eink_devices
+      SET ssh_wifi_host = ssh_host
+      WHERE ssh_host IS NOT NULL
+        AND lower(ssh_host) NOT LIKE '%usb%';
+    `,
+  },
 ];
 
 /**
