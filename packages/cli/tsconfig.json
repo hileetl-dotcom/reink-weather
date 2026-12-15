@@ -2,6 +2,7 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
+    "customConditions": ["@weather/source"],
     "types": ["node"]
   },
   "include": ["src/**/*.ts", "tests/**/*.ts"]

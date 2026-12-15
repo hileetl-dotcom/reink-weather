@@ -349,8 +349,15 @@ fn trial_report_round_trips_as_camel_case_json() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+static RELOAD_SIGNAL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn kindle_example_config_and_hot_reload_in_place_work_safely() {
+    let _guard = RELOAD_SIGNAL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    reink_standalone::kobo::reset_reload_flag();
+
     use reink_standalone::config::DevicePlatform;
     use reink_standalone::daemon::reload_config_in_place;
     use reink_standalone::platform::ConfigReloadWatcher;
@@ -417,6 +424,10 @@ fn kindle_example_config_and_hot_reload_in_place_work_safely() {
 
 #[test]
 fn sleep_loop_interrupts_promptly_on_usb_awake_reload_trigger() {
+    let _guard = RELOAD_SIGNAL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
     use reink_standalone::config::DevicePlatform;
     use reink_standalone::fbink::DeviceBatteryInfo;
     use reink_standalone::kobo::{request_reload, reset_reload_flag, reset_termination_flag};
@@ -480,7 +491,7 @@ fn sleep_loop_interrupts_promptly_on_usb_awake_reload_trigger() {
 
     request_reload();
     let outcome = sleep_until_next_with_platform(
-        1800,
+        20,
         &mut backend,
         &flag_path,
         &stop_path,
@@ -491,7 +502,8 @@ fn sleep_loop_interrupts_promptly_on_usb_awake_reload_trigger() {
 
     assert!(matches!(
         outcome,
-        PlatformSleepOutcome::ReloadRequested { ref reason, .. } if reason == "sighup"
+        PlatformSleepOutcome::ReloadRequested { slept_seconds, ref reason }
+            if reason == "sighup" && slept_seconds < 5
     ));
 
     let _ = fs::remove_dir_all(&dir);
