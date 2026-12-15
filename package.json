@@ -1,6 +1,6 @@
 {
-  "name": "reink-weather",
-  "version": "0.1.0",
+  "name": "reink-weather-monorepo",
+  "version": "0.2.0",
   "private": true,
   "license": "MIT",
   "description": "Give retired e-readers a second life as a schedule-aware weather dashboard powered by multi-source forecast synthesis and confidence scoring",
@@ -13,7 +13,10 @@
     "dev:api": "pnpm --filter @weather/api dev",
     "dev:web": "pnpm --filter @weather/web dev",
     "start": "pnpm --filter @weather/api start",
-    "build": "pnpm -r build",
+    "build": "pnpm --filter '!./packages/cli' -r build && pnpm --filter ./packages/cli build",
+    "build:cli": "pnpm --filter '!./packages/cli' -r build && pnpm --filter ./packages/cli build:release",
+    "pack:cli": "npm pack --dry-run ./packages/cli",
+    "release:check": "pnpm standalone:build && pnpm typecheck && pnpm build:cli && pnpm test && cargo test --manifest-path devices/eink-standalone/Cargo.toml && npm pack --dry-run ./packages/cli",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "clean": "pnpm -r clean",
@@ -33,6 +36,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "esbuild": "^0.25.12",
     "typescript": "^5.8.2",
     "vitest": "^3.1.1"
   }

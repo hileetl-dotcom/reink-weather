@@ -7,6 +7,10 @@ dist/
 build/
 target/
 *.tsbuildinfo
+*.tgz
+packages/cli/assets/
+packages/cli/README.md
+packages/cli/LICENSE
 
 # Environment variables (keep .env.example)
 .env

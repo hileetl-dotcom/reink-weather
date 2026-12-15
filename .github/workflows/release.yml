@@ -1,0 +1,123 @@
+name: GitHub Release (Standalone ARMv7 Binary)
+
+# Note: npm publishing is intentionally performed locally with 2FA/Passkey
+# (`pnpm release:check && npm publish ./packages/cli --access public`)
+# so no long-lived NPM_TOKEN secret ever needs to be stored in GitHub Actions.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Verify build & tarball only (skip creating GitHub Release)'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  release-artifacts:
+    name: Build, Verify & Attach Standalone ARMv7 Binary
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Setup Rust toolchain (ARMv7 musl)
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: armv7-unknown-linux-musleabihf
+
+      - name: Cache Cargo registry & target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            devices/eink-standalone/target/
+          key: rust-release-${{ runner.os }}-${{ hashFiles('devices/eink-standalone/Cargo.lock') }}
+          restore-keys: |
+            rust-release-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify package version matches git tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION="$(node -p "require('./packages/cli/package.json').version")"
+          echo "Tag version: ${TAG_VERSION}, package version: ${PKG_VERSION}"
+          if [ "${TAG_VERSION}" != "${PKG_VERSION}" ]; then
+            echo "::error::Tag v${TAG_VERSION} does not match packages/cli/package.json version ${PKG_VERSION}"
+            exit 1
+          fi
+
+      - name: Run Rust unit & parity tests
+        working-directory: devices/eink-standalone
+        run: cargo test
+
+      - name: Cross-compile ARMv7 static Standalone binary
+        working-directory: devices/eink-standalone
+        run: cargo build --release --target armv7-unknown-linux-musleabihf
+
+      - name: Typecheck workspace
+        run: pnpm typecheck
+
+      - name: Build workspace & CLI release package
+        run: pnpm build:cli
+
+      - name: Run Vitest suite
+        run: pnpm test
+
+      - name: Inspect & smoke-test packed npm tarball
+        run: |
+          npm pack --dry-run ./packages/cli
+          mkdir -p /tmp/reink-release-smoke/app
+          TARBALL="$(npm pack --pack-destination /tmp/reink-release-smoke ./packages/cli | tail -n 1)"
+          npm install --prefix /tmp/reink-release-smoke/app "/tmp/reink-release-smoke/${TARBALL}"
+          /tmp/reink-release-smoke/app/node_modules/.bin/reink-weather --version
+          /tmp/reink-release-smoke/app/node_modules/.bin/reink-weather standalone --help > /dev/null
+
+      - name: Prepare Standalone release artifacts
+        if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.dry_run == false)
+        run: |
+          mkdir -p release-artifacts
+          cp devices/eink-standalone/target/armv7-unknown-linux-musleabihf/release/reink-standalone \
+            release-artifacts/reink-standalone-armv7-musleabihf
+          (cd release-artifacts && sha256sum reink-standalone-armv7-musleabihf > reink-standalone-armv7-musleabihf.sha256)
+          ls -lh release-artifacts
+
+      - name: Create GitHub Release via built-in gh CLI
+        if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.dry_run == false)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PRERELEASE_FLAG=""
+          if echo "${GITHUB_REF_NAME}" | grep -q '-'; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          gh release create "${GITHUB_REF_NAME}" \
+            release-artifacts/reink-standalone-armv7-musleabihf \
+            release-artifacts/reink-standalone-armv7-musleabihf.sha256 \
+            --generate-notes \
+            ${PRERELEASE_FLAG}

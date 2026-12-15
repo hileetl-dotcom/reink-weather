@@ -299,11 +299,12 @@ async function main() {
   const { findTaiwanLocationById, getDefaultProfileForDriver } = sharedMod;
 
   // 若本機 SQLite 存在（或為 sync-schedule 指令），開啟以讀取預設地區、未來行程與選填裝置設定
-  const dbPath = resolveDatabasePath();
+  const rawDbPath = process.env.DATABASE_PATH?.trim() || './data/weather.sqlite';
+  const dbPath = resolve(REPO_ROOT, 'apps/api', rawDbPath);
   let db;
   if (command === 'sync-schedule' || command === 'deploy' || typeof flags['device-id'] === 'string') {
     if (existsSync(dbPath) || command === 'sync-schedule') {
-      db = createWeatherDatabase({ dbPath });
+      db = createWeatherDatabase({ path: dbPath });
     }
   }
 

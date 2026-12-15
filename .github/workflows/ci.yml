@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node-workspace:
+    name: TypeScript / Node 24
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Build workspace & CLI bundle
+        run: pnpm build
+
+      - name: Run Vitest suite
+        run: pnpm test
+
+  rust-standalone:
+    name: Rust Standalone (tests + ARMv7 build)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain (ARMv7 musl)
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: armv7-unknown-linux-musleabihf
+
+      - name: Cache Cargo registry & target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            devices/eink-standalone/target/
+          key: rust-standalone-${{ runner.os }}-${{ hashFiles('devices/eink-standalone/Cargo.lock') }}
+          restore-keys: |
+            rust-standalone-${{ runner.os }}-
+
+      - name: Run Rust tests
+        working-directory: devices/eink-standalone
+        run: cargo test
+
+      - name: Cross-compile ARMv7 static binary
+        working-directory: devices/eink-standalone
+        run: cargo build --release --target armv7-unknown-linux-musleabihf

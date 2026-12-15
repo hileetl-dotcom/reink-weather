@@ -95,8 +95,8 @@ function discoverDefaultFontFiles(): string[] {
   return found;
 }
 
-function resolveEnvFontFiles(): string[] {
-  const raw = process.env.KINDLE_FONT_PATH;
+function resolveEnvFontFiles(envVarName = 'KINDLE_FONT_PATH'): string[] {
+  const raw = process.env[envVarName];
   if (!raw || raw.trim() === '') {
     return [];
   }
@@ -116,8 +116,15 @@ export function renderKindleWeatherPng(
     options.fontFiles !== undefined
       ? options.fontFiles.filter((filePath) => existsSync(filePath))
       : (() => {
-          const envFonts = resolveEnvFontFiles();
-          return envFonts.length > 0 ? envFonts : discoverDefaultFontFiles();
+          const envFonts = resolveEnvFontFiles('KINDLE_FONT_PATH');
+          if (envFonts.length > 0) {
+            return envFonts;
+          }
+          const systemFonts = discoverDefaultFontFiles();
+          if (systemFonts.length > 0) {
+            return systemFonts;
+          }
+          return resolveEnvFontFiles('REINK_FALLBACK_FONT_FILES');
         })();
   const loadSystemFonts = options.loadSystemFonts ?? fontFiles.length === 0;
 

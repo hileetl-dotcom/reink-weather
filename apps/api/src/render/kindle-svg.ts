@@ -74,7 +74,7 @@ export interface KindleDisplaySegment extends SynthesizedForecastSegment {
 }
 
 const DEFAULT_FONT_FAMILY =
-  "'PingFang TC', 'Noto Sans TC', 'Heiti TC', 'STHeiti', 'Arial Unicode MS', sans-serif";
+  "'PingFang TC', 'Noto Sans TC', 'Noto Sans CJK TC', 'Heiti TC', 'STHeiti', 'Arial Unicode MS', sans-serif";
 
 const CONDITION_LABELS: Record<WeatherCondition, string> = {
   clear: '晴朗',

@@ -58,7 +58,8 @@
 reink-weather/
 ├── packages/
 │   ├── shared/              # (@weather/shared) 共用型別、Zod Schema、台灣 368 鄉鎮對照、電子紙裝置規格
-│   └── core/                # (@weather/core) CWA / Open-Meteo Providers、ADR-010 融合引擎、行程解析
+│   ├── core/                # (@weather/core) CWA / Open-Meteo Providers、ADR-010 融合引擎、行程解析
+│   └── cli/                 # (reink-weather) 單一 npm / npx 套件封裝、統一 CLI 與內建預編譯 Standalone 資產
 ├── apps/
 │   ├── api/                 # (@weather/api) Hono REST API、node:sqlite、多解析度 PNG 渲染與多品牌裝置控制
 │   └── web/                 # (@weather/web) Vite + React + MUI 後台（預報、地區、行程、來源、電子紙裝置）
@@ -68,6 +69,7 @@ reink-weather/
 │   ├── kindle.mjs           # Kindle SSH 推圖、定時同步、Kiosk / Restore / Status CLI
 │   └── standalone.mjs       # Kobo / Kindle Standalone 雙端環境檢測、安全常駐／試驗佈署與還原 CLI
 ├── docs/                    # 使用指南（docs/guides/）、架構與 ADR 設計文件
+├── .github/workflows/       # CI 驗證與 npm / GitHub Releases 自動交叉編譯發版
 ├── .env.example             # 環境變數設定範本
 └── .nvmrc                   # Node.js 24
 ```
@@ -76,12 +78,39 @@ reink-weather/
 
 ## 快速開始
 
-### 環境需求
+### 方式一：透過 `npx` 直接啟動（免 `git clone`、免安裝 Rust）
 
-- **Node.js `>= 24.0.0`**（使用原生 `node:sqlite`，建議搭配 `nvm use`）與 **pnpm `>= 10.0.0`**
+只需安裝 **Node.js `>= 24.0.0`**（使用原生 `node:sqlite`），即可直接啟動伺服器與 MUI 管理後台，或透過內建的預編譯 ARMv7 執行檔一鍵佈署 Kobo / Kindle Standalone：
+
+```bash
+# 啟動 API 與 MUI 管理後台（http://localhost:3000，資料持久化於 ~/.reink-weather）
+npx reink-weather
+
+# 常用選項：自訂埠號或資料目錄
+npx reink-weather --port 3000 --data-dir ~/.reink-weather
+
+# Standalone 無伺服器模式一鍵檢測、佈署、同步行程與安全還原（免安裝 Rust）
+npx reink-weather standalone preflight --driver kindle --host kindle-usb
+npx reink-weather standalone deploy --driver kindle --host kindle-usb --location tw-taipei-daan
+npx reink-weather standalone sync-schedule --driver kindle --host kindle-usb
+npx reink-weather standalone status --driver kindle --host kindle-usb
+npx reink-weather standalone restore --driver kindle --host kindle-usb
+
+# Kindle USB/SSH 推圖與控制
+npx reink-weather kindle status --host kindle-usb
+npx reink-weather kindle push --host kindle-usb
+```
+
+> 預設免金鑰即可使用 **Open-Meteo**；若需整合台灣中央氣象署資料，在 `~/.reink-weather/.env`（或目前目錄 `.env`）填入 [氣象資料開放平臺](https://opendata.cwa.gov.tw/) 授權碼 `CWA_API_KEY` 即可。
+
+### 方式二：從原始碼開發與建置
+
+#### 環境需求
+
+- **Node.js `>= 24.0.0`**（建議搭配 `nvm use`）與 **pnpm `>= 10.0.0`**
 - *（選配，僅自行交叉編譯 Standalone ARMv7 執行檔時需要）* **Rust 工具鏈**搭配 `rustup target add armv7-unknown-linux-musleabihf`（使用 `rust-lld`，免 Docker）
 
-### 安裝與啟動
+#### 安裝與啟動
 
 ```bash
 # 1. 切換 Node 24、安裝依賴並建立本機設定
@@ -97,7 +126,7 @@ pnpm build
 pnpm start
 ```
 
-> 編輯 `.env` 填入 [氣象資料開放平臺](https://opendata.cwa.gov.tw/) 授權碼 `CWA_API_KEY`；若暫無金鑰，系統亦可直接透過免金鑰的 **Open-Meteo** 運作。
+> 編輯 `.env` 填入 `CWA_API_KEY`；若暫無金鑰，系統亦可直接透過免金鑰的 **Open-Meteo** 運作。
 
 ### 常用指令
 
@@ -136,12 +165,11 @@ pnpm standalone:restore -- --driver kindle --host kindle-usb
 
 ---
 
-## 未來規劃（Roadmap）
+## 未來規劃（Roadmap・選配延伸）
 
 - **Standalone 遠端 HTTPS 行程同步（方案 B，選配）**：延續 ADR-013 `schedule.json` 契約，支援透過遠端 HTTPS（ETag/304）免插線同步出差行程（見規格書 §8）。
-- **`npx reink-weather` / npm 單一套件發佈**：支援免 `git clone`、免安裝 Rust 工具鏈，直接透過 `npx` 或 `npm install -g` 啟動伺服器或一鍵佈署預編譯之 Kobo / Kindle Standalone 執行檔。
-- **Docker Image & Compose**：提供含 Node 24 與中文字型的官方容器映像，方便 NAS 與樹莓派 24/7 常駐部署。
-- **更多裝置延伸**：預編譯 GitHub Releases 發布包與 6 吋機選配大字版型（詳見 [開發里程碑](./docs/02-roadmap-and-sessions.md)）。
+- **Docker 範本與 Compose（低優先）**：提供參考 `Dockerfile`／`docker-compose.yml`，方便 NAS 與樹莓派 24/7 常駐部署。
+- **更多裝置延伸**：6 吋機選配大字版型、社群回報之其他電子紙機型 Profile（詳見 [開發里程碑](./docs/02-roadmap-and-sessions.md)）。
 
 ---
 
