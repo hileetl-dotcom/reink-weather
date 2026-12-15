@@ -3,6 +3,8 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use crate::config::DevicePlatform;
+
 const KOBO_FRONTLIGHT_SYSFS: &str = "/sys/class/backlight/mxc_msp430.0/brightness";
 const KOBO_WARMTH_SYSFS: &str = "/sys/class/leds/aw99703-bl_FL1/color";
 
@@ -13,11 +15,11 @@ pub struct DeviceBatteryInfo {
     pub usb_online: Option<bool>,
 }
 
-fn read_trimmed(path: &str) -> Option<String> {
+pub(crate) fn read_trimmed(path: &str) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().to_string())
 }
 
-fn parse_online_flag(raw: Option<String>) -> Option<bool> {
+pub(crate) fn parse_online_flag(raw: Option<String>) -> Option<bool> {
     let trimmed = raw?.trim().to_string();
     if trimmed.is_empty() {
         return None;
@@ -93,13 +95,47 @@ pub fn apply_frontlight_if_configured(frontlight: Option<u8>, warmth: Option<u8>
     }
 }
 
-/// Invoke `FBInk` to paint a PNG image directly to the e-ink framebuffer.
+/// Invoke `FBInk` to paint a PNG image directly to the e-ink framebuffer (Kobo flags).
 /// - `full_refresh = true`: `-q -c -f -g file=<path>` (clear + full GC16 flash, best for weather updates)
 /// - `full_refresh = false`: `-q -g file=<path>` (fast partial/normal update, useful for countdown ticks)
 pub fn refresh_screen_with_fbink(
     fbink_bin: &str,
     png_path: &Path,
     full_refresh: bool,
+) -> Result<Duration, String> {
+    refresh_screen_with_fbink_for_platform(fbink_bin, png_path, full_refresh, DevicePlatform::Kobo)
+}
+
+/// Build the platform-specific FBInk CLI argument list for painting a PNG image.
+pub fn build_fbink_image_args(
+    png_path: &Path,
+    full_refresh: bool,
+    platform: DevicePlatform,
+) -> Vec<String> {
+    let file_arg = format!("file={}", png_path.display());
+    let mut args = vec!["-q".to_string()];
+    if full_refresh {
+        args.push("-c".to_string());
+        args.push("-f".to_string());
+    }
+    if platform == DevicePlatform::Kindle {
+        args.push("-a".to_string());
+        if full_refresh {
+            args.push("-W".to_string());
+            args.push("GC16".to_string());
+        }
+    }
+    args.push("-g".to_string());
+    args.push(file_arg);
+    args
+}
+
+/// Invoke `FBInk` with platform-appropriate flags to paint a PNG image to the framebuffer.
+pub fn refresh_screen_with_fbink_for_platform(
+    fbink_bin: &str,
+    png_path: &Path,
+    full_refresh: bool,
+    platform: DevicePlatform,
 ) -> Result<Duration, String> {
     let bin_path = Path::new(fbink_bin);
     if !bin_path.exists() {
@@ -108,13 +144,9 @@ pub fn refresh_screen_with_fbink(
         ));
     }
 
-    let file_arg = format!("file={}", png_path.display());
+    let args = build_fbink_image_args(png_path, full_refresh, platform);
     let mut cmd = Command::new(bin_path);
-    cmd.arg("-q");
-    if full_refresh {
-        cmd.arg("-c").arg("-f");
-    }
-    cmd.arg("-g").arg(&file_arg);
+    cmd.args(&args);
 
     let start = Instant::now();
     let output = cmd
@@ -155,29 +187,57 @@ pub fn read_peak_rss_kb() -> Option<u64> {
 
 /// Best-effort centered full-screen ASCII status message via FBInk (for immediate restore feedback).
 pub fn show_fbink_centered_message(fbink_bin: &str, message: &str) {
+    show_fbink_centered_message_for_platform(fbink_bin, message, DevicePlatform::Kobo);
+}
+
+pub fn show_fbink_centered_message_for_platform(
+    fbink_bin: &str,
+    message: &str,
+    platform: DevicePlatform,
+) {
     let bin_path = Path::new(fbink_bin);
     if !bin_path.exists() {
         return;
     }
-    let _ = Command::new(bin_path)
-        .args(["-q", "-c", "-f", "-m", "-M", message])
-        .output();
+    let mut cmd = Command::new(bin_path);
+    cmd.args(["-q", "-c", "-f", "-m", "-M"]);
+    if platform == DevicePlatform::Kindle {
+        cmd.arg("-p");
+    }
+    cmd.arg(message);
+    let _ = cmd.output();
 }
 
 /// Best-effort single-line footer status via FBInk (non-clearing, fast partial update).
 pub fn show_fbink_footer_message(fbink_bin: &str, message: &str) {
+    show_fbink_footer_message_for_platform(fbink_bin, message, DevicePlatform::Kobo);
+}
+
+pub fn show_fbink_footer_message_for_platform(
+    fbink_bin: &str,
+    message: &str,
+    platform: DevicePlatform,
+) {
     let bin_path = Path::new(fbink_bin);
     if !bin_path.exists() {
         return;
     }
-    let _ = Command::new(bin_path)
-        .args(["-q", "-x", "1", "-y", "-1", message])
-        .output();
+    let mut cmd = Command::new(bin_path);
+    cmd.args(["-q", "-x", "1", "-y", "-1"]);
+    if platform == DevicePlatform::Kindle {
+        cmd.arg("-p");
+    }
+    cmd.arg(message);
+    let _ = cmd.output();
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_online_flag;
+    use std::path::Path;
+
+    use crate::config::DevicePlatform;
+
+    use super::{build_fbink_image_args, parse_online_flag};
 
     #[test]
     fn parses_kobo_bd71827_power_online_values() {
@@ -187,5 +247,31 @@ mod tests {
         assert_eq!(parse_online_flag(Some("2".to_string())), Some(true));
         assert_eq!(parse_online_flag(Some(" 2\n".to_string())), Some(true));
         assert_eq!(parse_online_flag(None), None);
+    }
+
+    #[test]
+    fn builds_platform_specific_fbink_image_args() {
+        let png = Path::new("/tmp/weather.png");
+        assert_eq!(
+            build_fbink_image_args(png, true, DevicePlatform::Kobo),
+            vec!["-q", "-c", "-f", "-g", "file=/tmp/weather.png"]
+        );
+        assert_eq!(
+            build_fbink_image_args(png, true, DevicePlatform::Kindle),
+            vec![
+                "-q",
+                "-c",
+                "-f",
+                "-a",
+                "-W",
+                "GC16",
+                "-g",
+                "file=/tmp/weather.png"
+            ]
+        );
+        assert_eq!(
+            build_fbink_image_args(png, false, DevicePlatform::Kindle),
+            vec!["-q", "-a", "-g", "file=/tmp/weather.png"]
+        );
     }
 }

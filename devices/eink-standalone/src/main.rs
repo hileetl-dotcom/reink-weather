@@ -4,22 +4,22 @@ use std::process;
 use std::time::Instant;
 
 use chrono::Utc;
-use reink_standalone::config::StandaloneConfig;
+use reink_standalone::config::{DevicePlatform, StandaloneConfig};
 use reink_standalone::daemon::{
     BootGuardOutcome, BootGuardRunOptions, DaemonOptions, fetch_and_synthesize_forecast,
     run_boot_guard, run_daemon,
 };
 use reink_standalone::evdev::{TouchCalibration, probe_fbink_env};
-use reink_standalone::fbink::{
-    apply_frontlight_if_configured, read_device_battery, read_peak_rss_kb,
-    refresh_screen_with_fbink,
-};
+use reink_standalone::fbink::{read_peak_rss_kb, refresh_screen_with_fbink_for_platform};
 use reink_standalone::http::DEFAULT_HTTP_TIMEOUT_SECS;
 use reink_standalone::kobo::{
-    AgentLogger, DEFAULT_LOG_FILE, DEFAULT_STOP_FILE, disable_udev_autostart,
-    install_signal_handlers, install_udev_autostart, perform_safe_restore, stop_kobo_ui,
+    AgentLogger, disable_udev_autostart, install_signal_handlers, install_udev_autostart,
 };
 use reink_standalone::model::SynthesizedForecastResponse;
+use reink_standalone::platform::{
+    apply_frontlight_for_platform, create_platform_backend, default_paths_for_platform,
+    perform_platform_safe_restore, read_battery_for_platform,
+};
 use reink_standalone::render::boot_guard_svg::{
     BootGuardRenderOptions, compute_boot_guard_hitboxes, render_boot_guard_svg,
 };
@@ -93,28 +93,28 @@ fn print_usage() {
          \t--daemon                       Run full Standalone RTC deep sleep loop (add --cold-boot for 30s guard)\n\
          \t--boot-guard-only              Run interactive 30s cold-boot guard & evdev touch test only\n\
          \t--probe-touch [secs]           Probe evdev touch calibration & live hitbox coordinates (default 10s)\n\
-         \t--restore                      Disable udev autostart, wipe CWA_API_KEY, and hot-restore Kobo UI\n\
-         \t--install-autostart            Install non-invasive udev rule & cold-boot launcher script\n\
-         \t--uninstall-autostart          Remove non-invasive udev autostart rule\n\
+         \t--restore                      Disable autostart (if any), wipe CWA_API_KEY, and restore native UI\n\
+         \t--install-autostart            Install non-invasive Kobo udev rule & cold-boot launcher script\n\
+         \t--uninstall-autostart          Remove non-invasive Kobo udev autostart rule\n\
          \t--render-weather <out.png>     Render weather dashboard PNG to file (no FBInk)\n\
          \t--render-boot-guard <out.png>  Render 30s cold-boot guard PNG to file (no FBInk)\n\n\
          Options:\n\
          \t--config <path>                Path to config.json (default: {DEFAULT_CONFIG_PATH})\n\
          \t--cold-boot                    Show 30s anti-ghost-touch boot guard before starting --daemon loop\n\
-         \t--keep-gui                     Do not stop or restart Kobo nickel/sickel (debug mode)\n\
+         \t--keep-gui                     Do not stop or restart native UI (nickel / lab126_gui; debug mode)\n\
          \t--no-rtc-mem                   Stay awake instead of suspending to /sys/power/state=mem\n\
          \t--interval <secs>              Override refresh interval in --daemon mode (min 15s)\n\
          \t--max-cycles <n>               Stop --daemon cleanly after N weather cycles\n\
          \t--max-duration <secs>          Stop --daemon cleanly after N wall-clock seconds (includes RTC sleep)\n\
          \t--max-failures <n>             Stop --daemon cleanly after N consecutive failures\n\
-         \t--trial                        Anti-brick safe trial mode (no udev autostart, bounded cycles/duration, guaranteed restore & trial-result.json)\n\
+         \t--trial                        Anti-brick safe trial mode (no autostart, bounded cycles/duration, guaranteed restore & trial-result.json)\n\
          \t--trial-report <path>          Override trial-result.json output path\n\
-         \t--no-restore-on-exit           Do not hot-restore nickel on --max-cycles or SIGTERM exit (ignored in --trial)\n\
+         \t--no-restore-on-exit           Do not restore native UI on --max-cycles or SIGTERM exit (ignored in --trial)\n\
          \t--execute-restore              Actually run safe restore if triggered during --boot-guard-only\n\
          \t--wipe-config                  Delete entire config.json (not just CWA_API_KEY) during --restore\n\
          \t--reason <text>                Reason tag recorded during --restore (default: manual_restore)\n\
          \t--binary <path>                Binary path written into udev boot script (default: {DEFAULT_BINARY_PATH})\n\
-         \t--log <path>                   Override daemon log path (default: {DEFAULT_LOG_FILE})\n\
+         \t--log <path>                   Override daemon log path (default: platform-specific)\n\
          \t--output <path>                Override PNG output path in --once mode (default: {DEFAULT_TMP_PNG_PATH})\n\
          \t--save-svg <path>              Also write intermediate SVG to file\n\
          \t--from-forecast <json>         Load SynthesizedForecastResponse JSON offline for --render-weather\n\
@@ -427,11 +427,20 @@ fn run_probe_touch(
     orientation: Orientation,
     duration_secs: u64,
 ) -> Result<(), String> {
+    let platform = config.device.effective_platform();
+    let backend = create_platform_backend(platform, Some(config));
     let spec = build_display_spec(config);
     let hitboxes = compute_boot_guard_hitboxes(&spec, orientation, false);
-    let fbink_env = probe_fbink_env(&config.device.fbink_bin);
+    let fbink_env = if backend.supports_fbink_env_probe() {
+        probe_fbink_env(&config.device.fbink_bin)
+    } else {
+        None
+    };
 
-    println!("=== reink-standalone --probe-touch ({duration_secs}s) ===");
+    println!(
+        "=== reink-standalone --probe-touch ({duration_secs}s, platform={}) ===",
+        platform.as_str()
+    );
     println!("Touch device: {}", config.boot_guard.touch_device);
     println!("FBInk env: {:?}", fbink_env);
 
@@ -499,6 +508,21 @@ fn run_probe_touch(
     }
 }
 
+fn infer_platform_fallback(
+    config_path: &Path,
+    maybe_cfg: Option<&StandaloneConfig>,
+) -> DevicePlatform {
+    if let Some(cfg) = maybe_cfg {
+        return cfg.device.effective_platform();
+    }
+    let path_str = config_path.to_string_lossy();
+    if path_str.starts_with("/var/local/") || path_str.starts_with("/mnt/us/") {
+        DevicePlatform::Kindle
+    } else {
+        DevicePlatform::Kobo
+    }
+}
+
 fn run() -> Result<(), String> {
     let total_start = Instant::now();
     let args = parse_args()?;
@@ -506,10 +530,12 @@ fn run() -> Result<(), String> {
     // Handle --restore even if config.json is missing or corrupted (safety first!)
     if args.mode == RunMode::Restore {
         let maybe_cfg = StandaloneConfig::load_from_path(&args.config_path).ok();
+        let platform = infer_platform_fallback(&args.config_path, maybe_cfg.as_ref());
+        let defaults = default_paths_for_platform(platform);
         let logger = AgentLogger::new(
             args.log_path
                 .clone()
-                .or_else(|| Some(PathBuf::from(DEFAULT_LOG_FILE))),
+                .or_else(|| Some(PathBuf::from(defaults.log_file))),
             maybe_cfg.as_ref().and_then(|c| c.effective_cwa_api_key()),
             maybe_cfg
                 .as_ref()
@@ -517,23 +543,27 @@ fn run() -> Result<(), String> {
                 .unwrap_or(480),
             !args.json_output,
         );
-        let report = perform_safe_restore(
+        let mut backend = create_platform_backend(platform, maybe_cfg.as_ref());
+        let report = perform_platform_safe_restore(
             &args.config_path,
             maybe_cfg.as_ref(),
+            backend.as_mut(),
             &args.restore_reason,
             args.wipe_config,
             args.keep_gui,
-            None,
             &logger,
         );
         if args.json_output {
             let payload = serde_json::json!({
                 "ok": true,
+                "platform": report.platform.as_str(),
                 "reason": report.reason,
-                "udevRuleRemoved": report.udev_rule_removed,
+                "udevRuleRemoved": report.autostart_removed,
+                "autostartRemoved": report.autostart_removed,
                 "cwaApiKeyWiped": report.cwa_api_key_wiped,
                 "restoreFlagRemoved": report.restore_flag_removed,
-                "nickelRestored": report.nickel_restored,
+                "nickelRestored": report.ui_restored,
+                "uiRestored": report.ui_restored,
             });
             println!(
                 "{}",
@@ -541,12 +571,13 @@ fn run() -> Result<(), String> {
             );
         } else {
             println!(
-                "Safe restore complete (reason={}, udevRemoved={}, keyWiped={}, flagRemoved={}, nickelRestored={})",
+                "Safe restore complete (platform={}, reason={}, autostartRemoved={}, keyWiped={}, flagRemoved={}, uiRestored={})",
+                report.platform.as_str(),
                 report.reason,
-                report.udev_rule_removed,
+                report.autostart_removed,
                 report.cwa_api_key_wiped,
                 report.restore_flag_removed,
-                report.nickel_restored
+                report.ui_restored
             );
         }
         return Ok(());
@@ -554,6 +585,26 @@ fn run() -> Result<(), String> {
 
     if args.mode == RunMode::UninstallAutostart {
         let maybe_cfg = StandaloneConfig::load_from_path(&args.config_path).ok();
+        let platform = infer_platform_fallback(&args.config_path, maybe_cfg.as_ref());
+        if !platform.supports_autostart() {
+            if args.json_output {
+                let payload = serde_json::json!({
+                    "ok": true,
+                    "platform": platform.as_str(),
+                    "removed": false,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!(
+                    "{} uses safe resident mode (no autostart hook to remove)",
+                    platform.display_name()
+                );
+            }
+            return Ok(());
+        }
         let udev_path = maybe_cfg
             .as_ref()
             .map(|c| c.boot_guard.udev_rule_path.as_str())
@@ -562,6 +613,7 @@ fn run() -> Result<(), String> {
         if args.json_output {
             let payload = serde_json::json!({
                 "ok": true,
+                "platform": platform.as_str(),
                 "udevRulePath": udev_path,
                 "removed": removed,
             });
@@ -579,6 +631,8 @@ fn run() -> Result<(), String> {
     }
 
     let config = StandaloneConfig::load_from_path(&args.config_path)?;
+    let platform = config.device.effective_platform();
+    let defaults = default_paths_for_platform(platform);
     let now = Utc::now();
     let sleep_plan = compute_next_sleep_plan(now, &config.schedule);
 
@@ -593,6 +647,12 @@ fn run() -> Result<(), String> {
         }
         RunMode::Restore | RunMode::UninstallAutostart => unreachable!(),
         RunMode::InstallAutostart => {
+            if !platform.supports_autostart() {
+                return Err(format!(
+                    "Cold-boot autostart is not supported on {} (safe resident mode: zero rootfs edits; reboot restores stock UI).",
+                    platform.display_name()
+                ));
+            }
             install_udev_autostart(
                 Path::new(&config.boot_guard.udev_rule_path),
                 Path::new(&config.boot_guard.boot_script_path),
@@ -603,6 +663,7 @@ fn run() -> Result<(), String> {
             if args.json_output {
                 let payload = serde_json::json!({
                     "ok": true,
+                    "platform": platform.as_str(),
                     "udevRulePath": config.boot_guard.udev_rule_path,
                     "bootScriptPath": config.boot_guard.boot_script_path,
                     "binaryPath": args.binary_path.display().to_string(),
@@ -643,9 +704,8 @@ fn run() -> Result<(), String> {
                 !args.json_output,
             );
 
-            if !args.keep_gui {
-                stop_kobo_ui(&logger);
-            }
+            let mut backend = create_platform_backend(platform, Some(&bg_config));
+            backend.stop_native_ui(args.keep_gui, &logger);
 
             let outcome = run_boot_guard(
                 BootGuardRunOptions {
@@ -653,8 +713,9 @@ fn run() -> Result<(), String> {
                     fonts: &fonts,
                     orientation,
                     no_fbink: args.no_fbink,
-                    stop_file_path: Path::new(DEFAULT_STOP_FILE),
+                    stop_file_path: Path::new(defaults.stop_file),
                 },
+                backend.as_ref(),
                 &logger,
             )?;
 
@@ -665,24 +726,26 @@ fn run() -> Result<(), String> {
                     BootGuardOutcome::RestoreLongPress | BootGuardOutcome::RestoreFlag { .. }
                 )
             {
-                let report = perform_safe_restore(
+                let report = perform_platform_safe_restore(
                     &args.config_path,
                     Some(&bg_config),
+                    backend.as_mut(),
                     outcome.as_str(),
                     args.wipe_config,
                     args.keep_gui,
-                    None,
                     &logger,
                 );
-                restored = report.nickel_restored;
+                restored = report.ui_restored;
             }
 
             if args.json_output {
                 let payload = serde_json::json!({
                     "ok": true,
+                    "platform": platform.as_str(),
                     "outcome": outcome.as_str(),
                     "executedRestore": args.execute_restore,
                     "nickelRestored": restored,
+                    "uiRestored": restored,
                 });
                 println!(
                     "{}",
@@ -705,6 +768,7 @@ fn run() -> Result<(), String> {
                 config,
                 font_paths,
                 orientation,
+                orientation_overridden: args.orientation_override.is_some(),
                 timeout_secs: args.timeout_secs,
                 cold_boot: args.cold_boot,
                 keep_gui: args.keep_gui,
@@ -730,6 +794,8 @@ fn run() -> Result<(), String> {
                 let payload = serde_json::json!({
                     "ok": true,
                     "version": env!("CARGO_PKG_VERSION"),
+                    "platform": platform.as_str(),
+                    "supportsAutostart": platform.supports_autostart(),
                     "location": config.location.name,
                     "openMeteoEnabled": config.providers.open_meteo.enabled,
                     "cwaActive": cwa_active,
@@ -737,6 +803,10 @@ fn run() -> Result<(), String> {
                     "fontFaces": font_status.as_ref().map(|f| f.loaded_faces).unwrap_or(0),
                     "fontFamilies": font_status.as_ref().map(|f| f.families.clone()).unwrap_or_default(),
                     "nextSleep": sleep_plan,
+                    "sync": {
+                        "reloadOnConfigChange": config.sync.reload_on_config_change,
+                        "scheduleFile": config.sync.schedule_file,
+                    },
                     "bootGuard": {
                         "countdownSeconds": config.boot_guard.countdown_seconds,
                         "restoreHoldSeconds": config.boot_guard.restore_hold_seconds,
@@ -752,8 +822,10 @@ fn run() -> Result<(), String> {
             } else {
                 println!("Config OK: {} ({})", config.location.name, config.location.id);
                 println!(
-                    "Device: {} ({}x{}, orientation={})",
+                    "Device: {} [platform={}, autostart={}] ({}x{}, orientation={})",
                     config.device.profile_id,
+                    platform.as_str(),
+                    platform.supports_autostart(),
                     config.device.width,
                     config.device.height,
                     config.device.orientation
@@ -863,7 +935,7 @@ fn run() -> Result<(), String> {
 
             let orientation = effective_orientation(&args, &config)?;
             let spec = build_display_spec(&config);
-            let batt = read_device_battery();
+            let batt = read_battery_for_platform(platform);
             let remaining = args
                 .countdown_remaining
                 .unwrap_or(config.boot_guard.countdown_seconds);
@@ -957,7 +1029,7 @@ fn run() -> Result<(), String> {
 
             let orientation = effective_orientation(&args, &config)?;
             let spec = build_display_spec(&config);
-            let batt = read_device_battery();
+            let batt = read_battery_for_platform(platform);
 
             let opts = WeatherRenderOptions {
                 orientation,
@@ -1035,7 +1107,7 @@ fn run() -> Result<(), String> {
 
             let orientation = effective_orientation(&args, &config)?;
             let spec = build_display_spec(&config);
-            let batt = read_device_battery();
+            let batt = read_battery_for_platform(platform);
 
             let opts = WeatherRenderOptions {
                 orientation,
@@ -1070,12 +1142,17 @@ fn run() -> Result<(), String> {
             let fbink_ms = if args.no_fbink {
                 None
             } else {
-                apply_frontlight_if_configured(
+                apply_frontlight_for_platform(
+                    platform,
                     config.device.frontlight_level,
                     config.device.warmth_level,
                 );
-                let elapsed =
-                    refresh_screen_with_fbink(&config.device.fbink_bin, &png_path, true)?;
+                let elapsed = refresh_screen_with_fbink_for_platform(
+                    &config.device.fbink_bin,
+                    &png_path,
+                    true,
+                    platform,
+                )?;
                 Some(elapsed.as_millis())
             };
 

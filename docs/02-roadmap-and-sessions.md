@@ -1,7 +1,7 @@
 # 階段里程碑與多 Session 分工規劃
 
-> 狀態：`v1.12`  
-> 最後更新：2026-12-14
+> 狀態：`v1.13`  
+> 最後更新：2026-12-15
 
 ---
 
@@ -171,7 +171,18 @@
   - **MUI 後台整合（`apps/web`）**：新增 `EinkStandalonePanel` 嵌入 `EinkDevicesView`（依 `canStandaloneDeploy` 動態呈現），提供雙端環境檢測報告卡片、防變磚試驗模式／正式常駐模式切換（未通過試驗切換正式模式時顯示警告並需明確確認）、裝置試驗報告橫幅、地區／排程／金鑰設定、一鍵佈署步驟摘要與安全還原確認對話框。
   - **驗證與 Clara 2E 實機閉環驗收**：全倉 TS 測試 **184/184**、Rust 測試 **27/27**、型別檢查、建置與 ARMv7 靜態交叉編譯全數通過；完成實體 **Kobo Clara 2E（純電池）**端到端閉環（雙端環境檢測 13/13 & 14/14 全綠含 `FBInk v1.25.0 Image=Yes` → 2 輪安全試驗模式 `RTC_WAKE rc=0 slept=20s` / `wifi=8s` / `rss=19.7 MiB` 自動熱恢復並寫入 `trial-result.json` → 正式模式 SHA256 去重佈署＋`udev` 安裝 → 安全還原抹除金鑰與 `udev`），並修正無觸控備援提示（明確說明 `nickel` 停用時插 USB 不會掛載磁碟機，改以插電喚醒／Wi-Fi 後台或 SSH 還原），詳見 `docs/handoff/SESSION-020-standalone-deploy-cli-and-mui.md`。
 
-### Session 021+（發佈分發、後續維護與選配擴充）
+### Session 021（已完成）：Standalone 跨平台 Rust 硬體抽象（Kobo + Kindle 共用執行檔）與 USB 喚醒熱重載預留
+- **產出**：
+  - 完成 **Kindle Paperwhite 5（FW 5.19.2，via `kindle-usb`）實機唯讀探測**：實證既有 Kobo `armv7-unknown-linux-musleabihf` 靜態執行檔可零修改直跑（`1236×1648` 實網抓取＋算圖 `2.43s`、峰值記憶體 `23.4 MiB`），確認 `/var/local` 剩餘 `869.1 MB`（`ext3` 可寫可執行）、內建 `/usr/bin/sha256sum`、`FBInk 1.25.0 [Image=Yes]`、電源 sysfs `bd71827_ac`/`bd71827_bat` 與 `powerd` 暖光 `currentAmberLevel`。
+  - 確立 **「安全常駐（重開即回原廠，零修改 rootfs）」** 跨平台產品定位（Kindle 明確不做開機自啟；Kobo 將 `udev` 冷開機自啟轉為進階選配）。
+  - 重構 `devices/eink-standalone`：抽出 `PlatformBackend` 抽象層（`src/platform.rs`、`src/kindle.rs`），讓 Kobo 與 Kindle 共用同一支 `3.1 MB` 靜態 ARMv7 執行檔，補齊 Kindle `lipc` Wi-Fi／電量／前光暖光、`initctl` `lab126_gui` 啟停、FBInk `-a -W GC16` 且避開 `fbink -e` Segfault；同時新增 `SIGHUP` 非終止熱重載與 `ConfigReloadWatcher`（預留未來「插 USB 喚醒 → 後台同步預設地點與行程 `schedule.json` → 拔線回休眠」架構鉤子）。
+  - 驗證：Rust 測試 **37/37** 通過、零警告交叉編譯統一 ARMv7 `3.1 MB` 執行檔、`pnpm typecheck` 通過，並於實體 PW5 完成 5 項實機驗證（`--check-config`、`--install-autostart` 拒絕、`--once` 電量與算圖、`--daemon` USB 喚醒 `SIGHUP` 換區熱重載與 `--restore` 抹除金鑰），詳見 `docs/handoff/SESSION-021-standalone-kindle-rust-platform.md`。
+
+### Session 022（下一步）：Kindle Standalone 一鍵佈署整合與安全常駐預設模型
+- **目標**：將後端 `StandaloneDeployService`、CLI（`scripts/standalone.mjs`）與 MUI `EinkStandalonePanel` 延伸支援 Kindle（`/var/local/reink-weather` + `/mnt/us/reink-weather`），導入 `canStandaloneAutostart` 能力旗標並將「安全常駐（`installAutostart: false`，重開即回原廠）」設為雙平台預設，最後於實體 PW5 完成純電池 RTC `mem` 深度休眠刷屏＋插電喚醒＋安全還原端到端驗收。
+
+### Session 023+（發佈分發、USB 行程同步與選配擴充）
+- **Standalone USB 喚醒同步行程（Schedule Sync）**：基於 Session 021 預留之 `SIGHUP`、`ConfigReloadWatcher` 與獨立 `schedule.json`（`ScheduleSyncSnapshot`），實作 Rust 離線行程地點解析器＋後端 `POST /api/eink/devices/:id/standalone/sync-schedule`＋MUI「同步最新地點與行程」按鈕。
 - **零 clone 分發與一鍵執行（`npx` / npm 套件 + GitHub Releases）**：
   - 封裝單一公開 npm 套件 `reink-weather`（支援 `npx reink-weather` 與 `npm install -g reink-weather`）：以 `esbuild`／`tsup` 將 `apps/api` + `packages/core` + `packages/shared` 打包為單一 ESM bundle（`@resvg/resvg-js` 維持外部依賴）並隨附 `apps/web/dist` 靜態檔。
   - 整合統一 CLI 入口（`reink-weather start`、`reink-weather kindle <cmd>`、`reink-weather standalone <cmd>`），調整 `WEB_DIST_DIR` 依套件安裝路徑解析，並讓 CLI 模式預設將 SQLite 存於持久化使用者目錄（如 `~/.reink-weather/weather.sqlite` 或 `--data-dir`）避免 `npx` 快取清理遺失資料。

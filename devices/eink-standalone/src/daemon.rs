@@ -6,21 +6,19 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::config::StandaloneConfig;
+use crate::config::{DevicePlatform, StandaloneConfig};
 use crate::evdev::{BootGuardTouchMachine, TouchCalibration, TouchDecision, probe_fbink_env};
-use crate::fbink::{
-    apply_frontlight_if_configured, read_device_battery, read_peak_rss_kb,
-    refresh_screen_with_fbink, show_fbink_footer_message,
-};
+use crate::fbink::read_peak_rss_kb;
 use crate::http::HttpClient;
 use crate::kobo::{
-    AgentLogger, DEFAULT_LOG_FILE, DEFAULT_PID_FILE, DEFAULT_STOP_FILE, SleepOutcome,
-    WifiController, acquire_pid_file, backup_nickel_env, backup_wpa_cmdline, check_escape_hatch,
-    clear_wakealarm, disable_udev_autostart, hot_restore_kobo_ui, install_signal_handlers,
-    is_termination_requested, perform_safe_restore, remove_pid_file, sleep_until_next,
-    stop_kobo_ui,
+    AgentLogger, DEFAULT_PID_FILE, acquire_pid_file, check_escape_hatch, clear_wakealarm,
+    install_signal_handlers, is_termination_requested, remove_pid_file,
 };
 use crate::model::{ProviderFetchOutcome, SummaryMode, SynthesizedForecastResponse};
+use crate::platform::{
+    ConfigReloadWatcher, PlatformBackend, PlatformSleepOutcome, create_platform_backend,
+    default_paths_for_platform, perform_platform_safe_restore, sleep_until_next_with_platform,
+};
 use crate::providers::fetch_all_providers;
 use crate::render::boot_guard_svg::{BootGuardRenderOptions, compute_boot_guard_hitboxes};
 use crate::render::weather_svg::WeatherRenderOptions;
@@ -143,6 +141,7 @@ fn write_png_tmp(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 fn paint_boot_guard_frame(
     config: &StandaloneConfig,
+    backend: &dyn PlatformBackend,
     fonts: &LoadedFonts,
     spec: &DisplaySpec,
     orientation: Orientation,
@@ -151,7 +150,7 @@ fn paint_boot_guard_frame(
     full_refresh: bool,
     no_fbink: bool,
 ) -> Result<(), String> {
-    let batt = read_device_battery();
+    let batt = backend.read_battery();
     let opts = BootGuardRenderOptions {
         orientation,
         preview: false,
@@ -173,7 +172,7 @@ fn paint_boot_guard_frame(
     write_png_tmp(tmp_path, &rendered.png)?;
 
     if !no_fbink {
-        let _ = refresh_screen_with_fbink(&config.device.fbink_bin, tmp_path, full_refresh)?;
+        let _ = backend.refresh_screen(&config.device.fbink_bin, tmp_path, full_refresh)?;
     }
     Ok(())
 }
@@ -182,6 +181,7 @@ fn paint_boot_guard_frame(
 /// anti-ghost-touch 3-second continuous long-press Restore detection, and escape-flag polling.
 pub fn run_boot_guard(
     opts: BootGuardRunOptions<'_>,
+    backend: &dyn PlatformBackend,
     logger: &AgentLogger,
 ) -> Result<BootGuardOutcome, String> {
     let config = opts.config;
@@ -201,7 +201,12 @@ pub fn run_boot_guard(
         None,
     );
     let hitboxes = compute_boot_guard_hitboxes(&spec, opts.orientation, false);
-    let fbink_env = probe_fbink_env(&config.device.fbink_bin);
+    // Avoid `fbink -e` on platforms where it is unsupported/unstable (e.g. Kindle PW5 FBInk 1.25.0)
+    let fbink_env = if backend.supports_fbink_env_probe() {
+        probe_fbink_env(&config.device.fbink_bin)
+    } else {
+        None
+    };
 
     #[cfg(target_os = "linux")]
     let reader = match crate::evdev::LinuxEvdevReader::open(&config.boot_guard.touch_device) {
@@ -261,6 +266,7 @@ pub fn run_boot_guard(
     // Initial full-refresh render of the boot guard screen
     paint_boot_guard_frame(
         config,
+        backend,
         opts.fonts,
         &spec,
         opts.orientation,
@@ -359,6 +365,7 @@ pub fn run_boot_guard(
             if should_draw_hold {
                 let _ = paint_boot_guard_frame(
                     config,
+                    backend,
                     opts.fonts,
                     &spec,
                     opts.orientation,
@@ -377,6 +384,7 @@ pub fn run_boot_guard(
         if rendered_holding {
             let _ = paint_boot_guard_frame(
                 config,
+                backend,
                 opts.fonts,
                 &spec,
                 opts.orientation,
@@ -396,6 +404,7 @@ pub fn run_boot_guard(
         if quantized < last_displayed_countdown && quantized > 0 {
             let _ = paint_boot_guard_frame(
                 config,
+                backend,
                 opts.fonts,
                 &spec,
                 opts.orientation,
@@ -474,6 +483,7 @@ pub struct DaemonOptions {
     pub config: StandaloneConfig,
     pub font_paths: Vec<String>,
     pub orientation: Orientation,
+    pub orientation_overridden: bool,
     pub timeout_secs: u64,
     pub cold_boot: bool,
     pub keep_gui: bool,
@@ -565,40 +575,96 @@ impl TrialTracker {
 
 fn finish_non_destructive_stop(
     config: &StandaloneConfig,
-    wifi: &mut WifiController,
+    backend: &mut dyn PlatformBackend,
+    stop_file_path: &Path,
     keep_gui: bool,
     restore_on_exit: bool,
     reason: &str,
     logger: &AgentLogger,
 ) {
     logger.log(&format!(
-        "Stopping standalone loop cleanly (reason={reason}, restore_on_exit={restore_on_exit})"
+        "Stopping standalone loop cleanly (platform={}, reason={reason}, restore_on_exit={restore_on_exit})",
+        backend.platform().as_str()
     ));
     clear_wakealarm();
-    let _ = fs::remove_file(DEFAULT_STOP_FILE);
+    let _ = fs::remove_file(stop_file_path);
     remove_pid_file(Path::new(DEFAULT_PID_FILE));
     if !keep_gui && restore_on_exit {
-        let banner = format!("ReInk Standalone Stopped ({reason}). Restoring Kobo UI...");
-        hot_restore_kobo_ui(
-            &config.device.fbink_bin,
-            &config.device.ntx_io_bin,
-            &banner,
-            Some(wifi),
-            logger,
-        );
-    } else if wifi.is_powered_off() {
-        wifi.wifi_power_on(logger);
+        let banner = match backend.platform() {
+            DevicePlatform::Kobo => {
+                format!("ReInk Standalone Stopped ({reason}). Restoring Kobo UI...")
+            }
+            DevicePlatform::Kindle => {
+                format!("ReInk Standalone Stopped ({reason}). Restoring Kindle UI (30-60s)...")
+            }
+        };
+        backend.restore_native_ui(&config.device.fbink_bin, &banner, logger);
+    } else if backend.is_wifi_powered_off() {
+        backend.wifi_power_on(logger);
     }
 }
 
-/// Full ADR-012 Standalone daemon lifecycle:
-/// escape-flag check -> sickel-first UI stop -> optional 30s cold-boot guard ->
-/// silent weather fetch/render/FBInk + hardware RTC `mem` deep sleep loop.
-/// When `trial_mode` is enabled, guarantees anti-brick safety:
-/// removes any udev autostart rule, enforces bounded cycles + wall-clock max duration,
-/// always hot-restores native UI on exit, and writes `trial-result.json`.
+/// Safely hot-reload `config.json` in place (e.g. triggered by `SIGHUP` or USB-awake file update).
+/// Keeps the existing valid configuration untouched if reading or parsing fails.
+pub fn reload_config_in_place(
+    config_path: &Path,
+    config: &mut StandaloneConfig,
+    spec: &mut DisplaySpec,
+    orientation: &mut Orientation,
+    orientation_overridden: bool,
+    reload_watcher: &mut ConfigReloadWatcher,
+    reason: &str,
+    logger: &AgentLogger,
+) -> bool {
+    match StandaloneConfig::load_from_path(config_path) {
+        Ok(new_cfg) => {
+            let prev_loc = config.location.name.clone();
+            let next_loc = new_cfg.location.name.clone();
+            if !orientation_overridden {
+                if let Ok(parsed_orient) = Orientation::parse(&new_cfg.device.orientation) {
+                    *orientation = parsed_orient;
+                }
+            }
+            *spec = DisplaySpec::from_dimensions(
+                new_cfg.device.width,
+                new_cfg.device.height,
+                &new_cfg.device.profile_id,
+                None,
+            );
+            reload_watcher.update_schedule_path(
+                new_cfg.sync.schedule_file.as_ref().map(PathBuf::from),
+                new_cfg.sync.reload_on_config_change,
+            );
+            *config = new_cfg;
+            logger.log(&format!(
+                "CONFIG_RELOADED trigger={reason} location=\"{prev_loc}\"->\"{next_loc}\" interval={}s scheduleFile={:?}",
+                config.schedule.refresh_interval_seconds,
+                config.sync.schedule_file
+            ));
+            true
+        }
+        Err(err) => {
+            reload_watcher.refresh_stamps();
+            logger.log(&format!(
+                "WARNING: Hot-reload ({reason}) failed to parse \"{}\": {err}; keeping previous config",
+                config_path.display()
+            ));
+            false
+        }
+    }
+}
+
+/// Full ADR-012 Standalone daemon lifecycle (unified across Kobo and Kindle):
+/// escape-flag check -> platform UI stop -> optional 30s cold-boot guard ->
+/// silent weather fetch/render/FBInk + hardware RTC `mem` deep sleep loop
+/// (with USB-awake Wi-Fi restore and `SIGHUP`/mtime hot-reload support).
 pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
     install_signal_handlers();
+
+    let mut config = opts.config;
+    let platform = config.device.effective_platform();
+    let defaults = default_paths_for_platform(platform);
+    let mut orientation = opts.orientation;
 
     let started_at_utc = Utc::now();
     let effective_restore_on_exit = if opts.trial_mode {
@@ -606,11 +672,12 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
     } else {
         opts.restore_on_exit
     };
-    let effective_max_cycles = if opts.trial_mode && opts.max_cycles.is_none() && opts.max_duration_secs.is_none() {
-        Some(DEFAULT_TRIAL_MAX_CYCLES)
-    } else {
-        opts.max_cycles
-    };
+    let effective_max_cycles =
+        if opts.trial_mode && opts.max_cycles.is_none() && opts.max_duration_secs.is_none() {
+            Some(DEFAULT_TRIAL_MAX_CYCLES)
+        } else {
+            opts.max_cycles
+        };
     let effective_max_duration_secs = if opts.trial_mode && opts.max_duration_secs.is_none() {
         Some(DEFAULT_TRIAL_MAX_DURATION_SECS)
     } else {
@@ -626,11 +693,11 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
         Some(TrialTracker::new(
             opts.trial_report_path
                 .clone()
-                .unwrap_or_else(|| PathBuf::from(DEFAULT_TRIAL_REPORT_FILE)),
+                .unwrap_or_else(|| PathBuf::from(defaults.trial_report_file)),
             started_at_utc,
             effective_max_cycles,
             effective_max_duration_secs,
-            opts.config.device.profile_id.clone(),
+            config.device.profile_id.clone(),
         ))
     } else {
         None
@@ -639,20 +706,24 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
     let logger = AgentLogger::new(
         opts.log_path
             .clone()
-            .or_else(|| Some(PathBuf::from(DEFAULT_LOG_FILE))),
-        opts.config.effective_cwa_api_key(),
-        opts.config.schedule.timezone_offset_minutes,
+            .or_else(|| Some(PathBuf::from(defaults.log_file))),
+        config.effective_cwa_api_key(),
+        config.schedule.timezone_offset_minutes,
         opts.echo_stderr,
     );
 
     acquire_pid_file(Path::new(DEFAULT_PID_FILE), &logger);
 
-    // Anti-brick guarantee for trial mode: ensure udev autostart rule is NOT present
+    let mut backend = create_platform_backend(platform, Some(&config));
+
+    // Anti-brick guarantee for trial mode: ensure any autostart rule is NOT present
     if opts.trial_mode {
-        match disable_udev_autostart(Path::new(&opts.config.boot_guard.udev_rule_path)) {
-            Ok(true) => logger.log("TRIAL_MODE: removed existing udev autostart rule for safety"),
+        match backend.disable_autostart(Some(&config), &logger) {
+            Ok(true) => logger.log("TRIAL_MODE: removed existing autostart rule for safety"),
             Ok(false) => {}
-            Err(err) => logger.log(&format!("WARNING: TRIAL_MODE failed to check udev rule: {err}")),
+            Err(err) => {
+                logger.log(&format!("WARNING: TRIAL_MODE failed to check autostart: {err}"))
+            }
         }
     }
 
@@ -660,11 +731,17 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
         tracker.flush(&logger);
     }
 
-    let restore_flag_path = PathBuf::from(&opts.config.boot_guard.restore_flag_path);
-    let stop_file_path = PathBuf::from(DEFAULT_STOP_FILE);
+    let restore_flag_path = PathBuf::from(&config.boot_guard.restore_flag_path);
+    let stop_file_path = PathBuf::from(defaults.stop_file);
+    let mut reload_watcher = ConfigReloadWatcher::new(
+        opts.config_path.clone(),
+        config.sync.schedule_file.as_ref().map(PathBuf::from),
+        config.sync.reload_on_config_change,
+    );
 
     logger.log(&format!(
-        "=== REINK STANDALONE DAEMON START (pid={}, trial={}, cold_boot={}, keep_gui={}, max_cycles={:?}, max_duration={:?}s, max_failures={:?}, interval_override={:?}) ===",
+        "=== REINK STANDALONE DAEMON START (platform={}, pid={}, trial={}, cold_boot={}, keep_gui={}, max_cycles={:?}, max_duration={:?}s, max_failures={:?}, interval_override={:?}) ===",
+        platform.as_str(),
         std::process::id(),
         opts.trial_mode,
         opts.cold_boot,
@@ -675,18 +752,18 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
         opts.interval_override_secs
     ));
 
-    // Immediate escape check before modifying Kobo UI
+    // Immediate escape check before modifying native UI
     if restore_flag_path.exists() {
         if let Some(ref mut tracker) = trial_tracker {
             tracker.finalize("restore_flag", !opts.keep_gui, &logger);
         }
-        perform_safe_restore(
+        perform_platform_safe_restore(
             &opts.config_path,
-            Some(&opts.config),
+            Some(&config),
+            backend.as_mut(),
             "restore_flag",
             false,
             opts.keep_gui,
-            None,
             &logger,
         );
         return Ok(());
@@ -698,45 +775,36 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
         fonts.loaded_faces, fonts.families
     ));
 
-    if opts.keep_gui {
-        backup_nickel_env(&logger);
-        backup_wpa_cmdline(&logger);
-    } else {
-        stop_kobo_ui(&logger);
-    }
-
-    let mut wifi = WifiController::detect(&opts.config.device.ntx_io_bin, &logger);
+    backend.stop_native_ui(opts.keep_gui, &logger);
 
     if !opts.no_fbink {
-        apply_frontlight_if_configured(
-            opts.config.device.frontlight_level,
-            opts.config.device.warmth_level,
-        );
+        backend.apply_frontlight(config.device.frontlight_level, config.device.warmth_level);
     }
 
     // 30-second cold-boot guard (ONLY on cold boot; never shown again after RTC deep sleep wake)
     if opts.cold_boot {
         match run_boot_guard(
             BootGuardRunOptions {
-                config: &opts.config,
+                config: &config,
                 fonts: &fonts,
-                orientation: opts.orientation,
+                orientation,
                 no_fbink: opts.no_fbink,
                 stop_file_path: &stop_file_path,
             },
+            backend.as_ref(),
             &logger,
         )? {
             BootGuardOutcome::RestoreLongPress => {
                 if let Some(ref mut tracker) = trial_tracker {
                     tracker.finalize("boot_guard_long_press", !opts.keep_gui, &logger);
                 }
-                perform_safe_restore(
+                perform_platform_safe_restore(
                     &opts.config_path,
-                    Some(&opts.config),
+                    Some(&config),
+                    backend.as_mut(),
                     "boot_guard_long_press",
                     false,
                     opts.keep_gui,
-                    Some(&mut wifi),
                     &logger,
                 );
                 return Ok(());
@@ -746,19 +814,20 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                     tracker.finalize(&reason, !opts.keep_gui && effective_restore_on_exit, &logger);
                 }
                 if reason == "restore_flag" {
-                    perform_safe_restore(
+                    perform_platform_safe_restore(
                         &opts.config_path,
-                        Some(&opts.config),
+                        Some(&config),
+                        backend.as_mut(),
                         &reason,
                         false,
                         opts.keep_gui,
-                        Some(&mut wifi),
                         &logger,
                     );
                 } else {
                     finish_non_destructive_stop(
-                        &opts.config,
-                        &mut wifi,
+                        &config,
+                        backend.as_mut(),
+                        &stop_file_path,
                         opts.keep_gui,
                         effective_restore_on_exit,
                         &reason,
@@ -772,8 +841,9 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                     tracker.finalize("signal", !opts.keep_gui && effective_restore_on_exit, &logger);
                 }
                 finish_non_destructive_stop(
-                    &opts.config,
-                    &mut wifi,
+                    &config,
+                    backend.as_mut(),
+                    &stop_file_path,
                     opts.keep_gui,
                     effective_restore_on_exit,
                     "signal",
@@ -785,10 +855,10 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
         }
     }
 
-    let spec = DisplaySpec::from_dimensions(
-        opts.config.device.width,
-        opts.config.device.height,
-        &opts.config.device.profile_id,
+    let mut spec = DisplaySpec::from_dimensions(
+        config.device.width,
+        config.device.height,
+        &config.device.profile_id,
         None,
     );
 
@@ -801,19 +871,20 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                 tracker.finalize(&reason, !opts.keep_gui && effective_restore_on_exit, &logger);
             }
             if reason == "restore_flag" {
-                perform_safe_restore(
+                perform_platform_safe_restore(
                     &opts.config_path,
-                    Some(&opts.config),
+                    Some(&config),
+                    backend.as_mut(),
                     &reason,
                     false,
                     opts.keep_gui,
-                    Some(&mut wifi),
                     &logger,
                 );
             } else {
                 finish_non_destructive_stop(
-                    &opts.config,
-                    &mut wifi,
+                    &config,
+                    backend.as_mut(),
+                    &stop_file_path,
                     opts.keep_gui,
                     effective_restore_on_exit,
                     &reason,
@@ -821,6 +892,20 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                 );
             }
             return Ok(());
+        }
+
+        // Check for hot-reload requests before starting the next cycle
+        if let Some(reason) = reload_watcher.check_reload_trigger() {
+            reload_config_in_place(
+                &opts.config_path,
+                &mut config,
+                &mut spec,
+                &mut orientation,
+                opts.orientation_overridden,
+                &mut reload_watcher,
+                &reason,
+                &logger,
+            );
         }
 
         // Check wall-clock max duration before starting a new cycle (counts RTC deep sleep time)
@@ -835,8 +920,9 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                     );
                 }
                 finish_non_destructive_stop(
-                    &opts.config,
-                    &mut wifi,
+                    &config,
+                    backend.as_mut(),
+                    &stop_file_path,
                     opts.keep_gui,
                     effective_restore_on_exit,
                     "max_duration",
@@ -850,7 +936,7 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
         let cycle_start = Instant::now();
 
         // 1. Ensure Wi-Fi is online (cold power-on after RTC mem sleep)
-        let wifi_secs = match wifi.ensure_wifi_connected(25, &logger) {
+        let wifi_secs = match backend.ensure_wifi_connected(25, &logger) {
             Ok(secs) => {
                 if let Some(ref mut tracker) = trial_tracker {
                     tracker.report.wifi_reconnect_seconds.push(secs as u32);
@@ -859,7 +945,7 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
             }
             Err(err) => {
                 consecutive_failures = consecutive_failures.saturating_add(1);
-                let batt = read_device_battery();
+                let batt = backend.read_battery();
                 logger.log(&format!(
                     "CYCLE={cycle} WIFI_ERR fail={consecutive_failures} batt={:?} err={err}",
                     batt.level
@@ -870,11 +956,13 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                     tracker.flush(&logger);
                 }
                 if !opts.no_fbink {
-                    show_fbink_footer_message(
-                        &opts.config.device.fbink_bin,
+                    backend.show_footer_message(
+                        &config.device.fbink_bin,
                         &format!(
                             "Standalone ERR ({consecutive_failures}): Wi-Fi timeout | Batt:{}%",
-                            batt.level.map(|b| b.to_string()).unwrap_or_else(|| "?".to_string())
+                            batt.level
+                                .map(|b| b.to_string())
+                                .unwrap_or_else(|| "?".to_string())
                         ),
                     );
                 }
@@ -888,8 +976,9 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                         );
                     }
                     finish_non_destructive_stop(
-                        &opts.config,
-                        &mut wifi,
+                        &config,
+                        backend.as_mut(),
+                        &stop_file_path,
                         opts.keep_gui,
                         effective_restore_on_exit,
                         "max_failures",
@@ -907,8 +996,9 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                         );
                     }
                     finish_non_destructive_stop(
-                        &opts.config,
-                        &mut wifi,
+                        &config,
+                        backend.as_mut(),
+                        &stop_file_path,
                         opts.keep_gui,
                         effective_restore_on_exit,
                         "max_cycles",
@@ -917,7 +1007,7 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                     return Ok(());
                 }
 
-                let retry_sleep = compute_effective_sleep_plan(&opts.config, opts.interval_override_secs)
+                let retry_sleep = compute_effective_sleep_plan(&config, opts.interval_override_secs)
                     .seconds
                     .min(300)
                     .max(15);
@@ -935,8 +1025,9 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                         );
                     }
                     finish_non_destructive_stop(
-                        &opts.config,
-                        &mut wifi,
+                        &config,
+                        backend.as_mut(),
+                        &stop_file_path,
                         opts.keep_gui,
                         effective_restore_on_exit,
                         "max_duration",
@@ -944,15 +1035,16 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                     );
                     return Ok(());
                 };
-                match sleep_until_next(
+                match sleep_until_next_with_platform(
                     clamped_sleep,
-                    &mut wifi,
+                    backend.as_mut(),
                     &restore_flag_path,
                     &stop_file_path,
+                    &mut reload_watcher,
                     !opts.no_rtc_mem,
                     &logger,
                 ) {
-                    SleepOutcome::WokeNormally { used_rtc_mem, .. } => {
+                    PlatformSleepOutcome::WokeNormally { used_rtc_mem, .. } => {
                         if used_rtc_mem {
                             if let Some(ref mut tracker) = trial_tracker {
                                 tracker.report.rtc_mem_sleep_count =
@@ -962,7 +1054,20 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                         }
                         continue;
                     }
-                    SleepOutcome::EscapeTriggered { reason } => {
+                    PlatformSleepOutcome::ReloadRequested { reason, .. } => {
+                        reload_config_in_place(
+                            &opts.config_path,
+                            &mut config,
+                            &mut spec,
+                            &mut orientation,
+                            opts.orientation_overridden,
+                            &mut reload_watcher,
+                            &reason,
+                            &logger,
+                        );
+                        continue;
+                    }
+                    PlatformSleepOutcome::EscapeTriggered { reason } => {
                         if let Some(ref mut tracker) = trial_tracker {
                             tracker.finalize(
                                 &reason,
@@ -971,19 +1076,20 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                             );
                         }
                         if reason == "restore_flag" {
-                            perform_safe_restore(
+                            perform_platform_safe_restore(
                                 &opts.config_path,
-                                Some(&opts.config),
+                                Some(&config),
+                                backend.as_mut(),
                                 &reason,
                                 false,
                                 opts.keep_gui,
-                                Some(&mut wifi),
                                 &logger,
                             );
                         } else {
                             finish_non_destructive_stop(
-                                &opts.config,
-                                &mut wifi,
+                                &config,
+                                backend.as_mut(),
+                                &stop_file_path,
                                 opts.keep_gui,
                                 effective_restore_on_exit,
                                 &reason,
@@ -1003,7 +1109,7 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
         let mut last_fetch_err = String::new();
 
         for attempt in 1..=MAX_FETCH_ATTEMPTS {
-            match fetch_and_synthesize_forecast(&opts.config, opts.timeout_secs, Utc::now()) {
+            match fetch_and_synthesize_forecast(&config, opts.timeout_secs, Utc::now()) {
                 Ok(res) => {
                     fetch_result = Some(res);
                     break;
@@ -1024,21 +1130,21 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
         }
         let fetch_ms = fetch_start.elapsed().as_millis();
 
-        let sleep_plan = compute_effective_sleep_plan(&opts.config, opts.interval_override_secs);
+        let sleep_plan = compute_effective_sleep_plan(&config, opts.interval_override_secs);
 
         // 3. Render PNG & full-refresh FBInk
         let mut cycle_ok = false;
         match fetch_result {
             Some((forecast, outcomes)) => {
                 consecutive_failures = 0;
-                let batt = read_device_battery();
+                let batt = backend.read_battery();
                 let mode_label = if opts.trial_mode {
                     "Trial".to_string()
                 } else {
                     "Standalone".to_string()
                 };
                 let render_opts = WeatherRenderOptions {
-                    orientation: opts.orientation,
+                    orientation,
                     preview: false,
                     spec: spec.clone(),
                     font_family: fonts.css_font_family.clone(),
@@ -1049,7 +1155,7 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                         next_wake_at: Some(sleep_plan.expected_next_wake_at.clone()),
                         next_refresh_seconds: Some(sleep_plan.seconds),
                     }),
-                    timezone_offset_minutes: opts.config.schedule.timezone_offset_minutes,
+                    timezone_offset_minutes: config.schedule.timezone_offset_minutes,
                 };
 
                 let render_start = Instant::now();
@@ -1067,12 +1173,12 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                             let fbink_ms = if opts.no_fbink {
                                 None
                             } else {
-                                apply_frontlight_if_configured(
-                                    opts.config.device.frontlight_level,
-                                    opts.config.device.warmth_level,
+                                backend.apply_frontlight(
+                                    config.device.frontlight_level,
+                                    config.device.warmth_level,
                                 );
-                                match refresh_screen_with_fbink(
-                                    &opts.config.device.fbink_bin,
+                                match backend.refresh_screen(
+                                    &config.device.fbink_bin,
                                     png_path,
                                     true,
                                 ) {
@@ -1105,7 +1211,8 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                             }
 
                             logger.log(&format!(
-                                "CYCLE={cycle} OK providers=[{}] wifi={}s fetch={}ms render={}ms fbink={:?}ms total={}ms batt={:?}% rss={:?}KiB next={}s wake={}",
+                                "CYCLE={cycle} OK platform={} providers=[{}] wifi={}s fetch={}ms render={}ms fbink={:?}ms total={}ms batt={:?}% rss={:?}KiB next={}s wake={}",
+                                platform.as_str(),
                                 providers_ok.join(","),
                                 wifi_secs,
                                 fetch_ms,
@@ -1129,7 +1236,7 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
             }
             None => {
                 consecutive_failures = consecutive_failures.saturating_add(1);
-                let batt = read_device_battery();
+                let batt = backend.read_battery();
                 logger.log(&format!(
                     "CYCLE={cycle} ALL_PROVIDERS_FAILED fail={consecutive_failures} err={last_fetch_err}"
                 ));
@@ -1137,11 +1244,13 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                     tracker.report.last_error = Some(format!("Fetch failed: {last_fetch_err}"));
                 }
                 if !opts.no_fbink {
-                    show_fbink_footer_message(
-                        &opts.config.device.fbink_bin,
+                    backend.show_footer_message(
+                        &config.device.fbink_bin,
                         &format!(
                             "Standalone ERR ({consecutive_failures}): fetch failed | Batt:{}%",
-                            batt.level.map(|b| b.to_string()).unwrap_or_else(|| "?".to_string())
+                            batt.level
+                                .map(|b| b.to_string())
+                                .unwrap_or_else(|| "?".to_string())
                         ),
                     );
                 }
@@ -1166,8 +1275,9 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                 );
             }
             finish_non_destructive_stop(
-                &opts.config,
-                &mut wifi,
+                &config,
+                backend.as_mut(),
+                &stop_file_path,
                 opts.keep_gui,
                 effective_restore_on_exit,
                 "max_failures",
@@ -1185,8 +1295,9 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                 );
             }
             finish_non_destructive_stop(
-                &opts.config,
-                &mut wifi,
+                &config,
+                backend.as_mut(),
+                &stop_file_path,
                 opts.keep_gui,
                 effective_restore_on_exit,
                 "max_cycles",
@@ -1216,8 +1327,9 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                 );
             }
             finish_non_destructive_stop(
-                &opts.config,
-                &mut wifi,
+                &config,
+                backend.as_mut(),
+                &stop_file_path,
                 opts.keep_gui,
                 effective_restore_on_exit,
                 "max_duration",
@@ -1226,15 +1338,16 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
             return Ok(());
         };
 
-        match sleep_until_next(
+        match sleep_until_next_with_platform(
             sleep_secs,
-            &mut wifi,
+            backend.as_mut(),
             &restore_flag_path,
             &stop_file_path,
+            &mut reload_watcher,
             !opts.no_rtc_mem,
             &logger,
         ) {
-            SleepOutcome::WokeNormally {
+            PlatformSleepOutcome::WokeNormally {
                 slept_seconds,
                 used_rtc_mem,
             } => {
@@ -1249,7 +1362,25 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                     "CYCLE={cycle} WAKE slept={slept_seconds}s rtc_mem={used_rtc_mem}"
                 ));
             }
-            SleepOutcome::EscapeTriggered { reason } => {
+            PlatformSleepOutcome::ReloadRequested {
+                slept_seconds,
+                reason,
+            } => {
+                logger.log(&format!(
+                    "CYCLE={cycle} RELOAD_WAKE trigger={reason} slept={slept_seconds}s"
+                ));
+                reload_config_in_place(
+                    &opts.config_path,
+                    &mut config,
+                    &mut spec,
+                    &mut orientation,
+                    opts.orientation_overridden,
+                    &mut reload_watcher,
+                    &reason,
+                    &logger,
+                );
+            }
+            PlatformSleepOutcome::EscapeTriggered { reason } => {
                 if let Some(ref mut tracker) = trial_tracker {
                     tracker.finalize(
                         &reason,
@@ -1258,19 +1389,20 @@ pub fn run_daemon(opts: DaemonOptions) -> Result<(), String> {
                     );
                 }
                 if reason == "restore_flag" {
-                    perform_safe_restore(
+                    perform_platform_safe_restore(
                         &opts.config_path,
-                        Some(&opts.config),
+                        Some(&config),
+                        backend.as_mut(),
                         &reason,
                         false,
                         opts.keep_gui,
-                        Some(&mut wifi),
                         &logger,
                     );
                 } else {
                     finish_non_destructive_stop(
-                        &opts.config,
-                        &mut wifi,
+                        &config,
+                        backend.as_mut(),
+                        &stop_file_path,
                         opts.keep_gui,
                         effective_restore_on_exit,
                         &reason,

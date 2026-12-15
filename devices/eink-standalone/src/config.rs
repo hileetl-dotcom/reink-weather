@@ -6,6 +6,38 @@ use serde::{Deserialize, Serialize};
 use crate::model::{LocationRef, SummaryMode};
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
+pub const SCHEDULE_SYNC_SCHEMA_VERSION: u32 = 1;
+
+/// Hardware platform backend selector for the unified ARMv7 standalone binary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DevicePlatform {
+    #[default]
+    Kobo,
+    Kindle,
+}
+
+impl DevicePlatform {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Kobo => "kobo",
+            Self::Kindle => "kindle",
+        }
+    }
+
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            Self::Kobo => "Kobo",
+            Self::Kindle => "Kindle",
+        }
+    }
+
+    /// Only Kobo supports non-invasive `udev` cold-boot autostart.
+    /// Kindle uses safe resident mode (zero rootfs edits; reboot restores stock UI).
+    pub fn supports_autostart(&self) -> bool {
+        matches!(self, Self::Kobo)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,11 +55,18 @@ pub struct StandaloneConfig {
     pub schedule: ScheduleConfig,
     #[serde(default)]
     pub boot_guard: BootGuardConfig,
+    /// Optional hot-reload & future USB-awake schedule sync configuration.
+    #[serde(default)]
+    pub sync: SyncConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceConfig {
+    /// Explicit hardware platform (`"kobo"` | `"kindle"`).
+    /// When omitted, inferred from `profileId` (`kindle-*` => Kindle, otherwise Kobo).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<DevicePlatform>,
     #[serde(default = "default_profile_id")]
     pub profile_id: String,
     #[serde(default = "default_width")]
@@ -48,9 +87,30 @@ pub struct DeviceConfig {
     pub warmth_level: Option<u8>,
 }
 
+impl DeviceConfig {
+    /// Resolve effective platform: explicit `device.platform` takes precedence,
+    /// otherwise infer from `profileId` for ergonomic backwards compatibility.
+    pub fn effective_platform(&self) -> DevicePlatform {
+        if let Some(p) = self.platform {
+            return p;
+        }
+        if self
+            .profile_id
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("kindle")
+        {
+            DevicePlatform::Kindle
+        } else {
+            DevicePlatform::Kobo
+        }
+    }
+}
+
 impl Default for DeviceConfig {
     fn default() -> Self {
         Self {
+            platform: None,
             profile_id: default_profile_id(),
             width: default_width(),
             height: default_height(),
@@ -274,6 +334,65 @@ impl Default for BootGuardConfig {
     }
 }
 
+/// Extensible config section for USB-awake hot-reload & future offline schedule sync.
+/// Keeping `scheduleFile` separate from `config.json` allows syncing updated default
+/// location + calendar events while USB-awake without touching `CWA_API_KEY`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncConfig {
+    /// Optional path to a separate synced schedule snapshot (e.g. `schedule.json`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_file: Option<String>,
+    /// Watch `config.json` (and `scheduleFile` if configured) mtime during USB-awake wait
+    /// and reload automatically when updated over SSH (in addition to `SIGHUP`).
+    #[serde(default = "default_true")]
+    pub reload_on_config_change: bool,
+}
+
+impl Default for SyncConfig {
+    fn default() -> Self {
+        Self {
+            schedule_file: None,
+            reload_on_config_change: true,
+        }
+    }
+}
+
+/// Reserved schema for future USB-awake schedule snapshot (`schedule.json`).
+/// Allows server/console to push an updated default location (`overrideLocation`) + upcoming
+/// events atomically without rewriting `config.json` (preserving `CWA_API_KEY` isolation).
+///
+/// Effective location precedence (future resolver):
+/// 1. Active matching event in `events`
+/// 2. `overrideLocation` in `schedule.json` (when present)
+/// 3. Fallback `location` in `config.json`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleSyncSnapshot {
+    #[serde(default = "default_schedule_sync_schema_version")]
+    pub schema_version: u32,
+    pub synced_at: String,
+    #[serde(
+        default,
+        alias = "defaultLocation",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub override_location: Option<StandaloneLocationConfig>,
+    #[serde(default)]
+    pub events: Vec<ScheduleEventSnapshot>,
+}
+
+/// Reserved individual event entry inside `ScheduleSyncSnapshot`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleEventSnapshot {
+    pub id: String,
+    pub title: String,
+    pub start_time: String,
+    pub end_time: String,
+    pub location: StandaloneLocationConfig,
+}
+
 impl StandaloneConfig {
     pub fn load_from_path(path: &Path) -> Result<Self, String> {
         let content = fs::read_to_string(path)
@@ -379,6 +498,9 @@ pub fn redact_secret(text: &str, secret: &str) -> String {
 
 fn default_schema_version() -> u32 {
     CONFIG_SCHEMA_VERSION
+}
+fn default_schedule_sync_schema_version() -> u32 {
+    SCHEDULE_SYNC_SCHEMA_VERSION
 }
 fn default_profile_id() -> String {
     "kobo-clara-2e".to_string()
@@ -506,5 +628,76 @@ mod tests {
         assert!(!out.contains(secret));
         assert!(!out.contains("%2F"));
         assert_eq!(out, "err [REDACTED] and [REDACTED]");
+    }
+
+    #[test]
+    fn resolves_platform_explicitly_and_by_profile_inference() {
+        let kobo_cfg = StandaloneConfig::parse_json(include_str!("../config.example.json"))
+            .expect("kobo config");
+        assert_eq!(kobo_cfg.device.effective_platform(), DevicePlatform::Kobo);
+        assert!(kobo_cfg.device.effective_platform().supports_autostart());
+        assert!(kobo_cfg.sync.reload_on_config_change);
+        assert!(kobo_cfg.sync.schedule_file.is_none());
+
+        let mut inferred_kindle = kobo_cfg.clone();
+        inferred_kindle.device.platform = None;
+        inferred_kindle.device.profile_id = "kindle-pw5".to_string();
+        assert_eq!(
+            inferred_kindle.device.effective_platform(),
+            DevicePlatform::Kindle
+        );
+        assert!(!inferred_kindle.device.effective_platform().supports_autostart());
+
+        let mut explicit_override = inferred_kindle.clone();
+        explicit_override.device.platform = Some(DevicePlatform::Kobo);
+        assert_eq!(
+            explicit_override.device.effective_platform(),
+            DevicePlatform::Kobo
+        );
+    }
+
+    #[test]
+    fn parses_reserved_schedule_sync_snapshot() {
+        let raw = r#"{
+            "schemaVersion": 1,
+            "syncedAt": "2026-12-15T08:30:00+08:00",
+            "overrideLocation": {
+                "id": "tw-taipei-daan",
+                "name": "臺北市大安區",
+                "countryCode": "TW",
+                "county": "臺北市",
+                "township": "大安區",
+                "lat": 25.0264,
+                "lon": 121.5435,
+                "cwaDataset3Day": "F-D0047-061"
+            },
+            "events": [
+                {
+                    "id": "evt-1",
+                    "title": "新竹出差",
+                    "startTime": "2026-12-15T13:00:00+08:00",
+                    "endTime": "2026-12-15T18:00:00+08:00",
+                    "location": {
+                        "id": "tw-hsinchu-east",
+                        "name": "新竹市東區",
+                        "countryCode": "TW",
+                        "county": "新竹市",
+                        "township": "東區",
+                        "lat": 24.8039,
+                        "lon": 120.9968,
+                        "cwaDataset3Day": "F-D0047-053"
+                    }
+                }
+            ]
+        }"#;
+        let snapshot: ScheduleSyncSnapshot =
+            serde_json::from_str(raw).expect("parse schedule sync snapshot");
+        assert_eq!(snapshot.schema_version, SCHEDULE_SYNC_SCHEMA_VERSION);
+        assert_eq!(
+            snapshot.override_location.as_ref().map(|l| l.id.as_str()),
+            Some("tw-taipei-daan")
+        );
+        assert_eq!(snapshot.events.len(), 1);
+        assert_eq!(snapshot.events[0].location.id, "tw-hsinchu-east");
     }
 }

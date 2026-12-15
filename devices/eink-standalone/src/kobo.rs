@@ -34,13 +34,19 @@ const NTX_IO_DEVICE: &str = "/dev/ntx_io";
 const CM_WIFI_CTRL: libc::c_ulong = 208;
 
 static TERMINATE_REQUESTED: AtomicBool = AtomicBool::new(false);
+static RELOAD_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(unix)]
 extern "C" fn handle_termination_signal(_sig: libc::c_int) {
     TERMINATE_REQUESTED.store(true, Ordering::Relaxed);
 }
 
-/// Register async-signal-safe `SIGINT` and `SIGTERM` handlers.
+#[cfg(unix)]
+extern "C" fn handle_reload_signal(_sig: libc::c_int) {
+    RELOAD_REQUESTED.store(true, Ordering::Relaxed);
+}
+
+/// Register async-signal-safe `SIGINT`/`SIGTERM` (shutdown) and `SIGHUP` (hot-reload) handlers.
 pub fn install_signal_handlers() {
     #[cfg(unix)]
     unsafe {
@@ -51,6 +57,10 @@ pub fn install_signal_handlers() {
         libc::signal(
             libc::SIGTERM,
             handle_termination_signal as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGHUP,
+            handle_reload_signal as *const () as libc::sighandler_t,
         );
     }
 }
@@ -65,6 +75,22 @@ pub fn request_termination() {
 
 pub fn reset_termination_flag() {
     TERMINATE_REQUESTED.store(false, Ordering::Relaxed);
+}
+
+pub fn is_reload_requested() -> bool {
+    RELOAD_REQUESTED.load(Ordering::Relaxed)
+}
+
+pub fn take_reload_requested() -> bool {
+    RELOAD_REQUESTED.swap(false, Ordering::Relaxed)
+}
+
+pub fn request_reload() {
+    RELOAD_REQUESTED.store(true, Ordering::Relaxed);
+}
+
+pub fn reset_reload_flag() {
+    RELOAD_REQUESTED.store(false, Ordering::Relaxed);
 }
 
 /// SD/flash-friendly rotating logger that always redacts `CWA_API_KEY`.
@@ -452,7 +478,7 @@ fn resolve_command_path(program: &str) -> String {
     program.to_string()
 }
 
-fn system_command(program: &str) -> Command {
+pub(crate) fn system_command(program: &str) -> Command {
     let mut cmd = Command::new(resolve_command_path(program));
     cmd.env("PATH", SYSTEM_PATH);
     cmd
@@ -547,7 +573,7 @@ fn load_backed_up_wpa_cmdline() -> Option<Vec<String>> {
     if argv.is_empty() { None } else { Some(argv) }
 }
 
-fn run_best_effort(program: &str, args: &[&str]) -> bool {
+pub(crate) fn run_best_effort(program: &str, args: &[&str]) -> bool {
     system_command(program)
         .args(args)
         .stdin(Stdio::null())

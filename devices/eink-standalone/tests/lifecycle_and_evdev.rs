@@ -348,3 +348,151 @@ fn trial_report_round_trips_as_camel_case_json() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn kindle_example_config_and_hot_reload_in_place_work_safely() {
+    use reink_standalone::config::DevicePlatform;
+    use reink_standalone::daemon::reload_config_in_place;
+    use reink_standalone::platform::ConfigReloadWatcher;
+
+    let dir = unique_tmp_dir("kindle-hot-reload");
+    let cfg_path = dir.join("config.json");
+    let log_path = dir.join("standalone.log");
+
+    let initial_raw = include_str!("../config.kindle.example.json");
+    fs::write(&cfg_path, initial_raw).expect("write kindle example config");
+
+    let mut cfg = StandaloneConfig::load_from_path(&cfg_path).expect("load kindle config");
+    assert_eq!(cfg.device.effective_platform(), DevicePlatform::Kindle);
+    assert!(!cfg.device.effective_platform().supports_autostart());
+    assert_eq!(cfg.device.width, 1236);
+    assert_eq!(cfg.device.height, 1648);
+    assert!(cfg.sync.reload_on_config_change);
+
+    let mut spec = DisplaySpec::from_dimensions(cfg.device.width, cfg.device.height, &cfg.device.profile_id, None);
+    let mut orientation = Orientation::parse(&cfg.device.orientation).expect("orientation");
+    let mut watcher = ConfigReloadWatcher::new(cfg_path.clone(), None, true);
+    let logger = AgentLogger::new(Some(log_path), None, 480, false);
+
+    // 1. Update location + orientation + scheduleFile and hot-reload
+    let mut updated = cfg.clone();
+    updated.location.id = "tw-hsinchu-east".to_string();
+    updated.location.name = "新竹市東區".to_string();
+    updated.device.orientation = "portrait".to_string();
+    updated.sync.schedule_file = Some(dir.join("schedule.json").display().to_string());
+    fs::write(&cfg_path, serde_json::to_string_pretty(&updated).expect("serialize"))
+        .expect("write updated config");
+
+    assert_eq!(watcher.check_reload_trigger().as_deref(), Some("config_modified"));
+    assert!(reload_config_in_place(
+        &cfg_path,
+        &mut cfg,
+        &mut spec,
+        &mut orientation,
+        false,
+        &mut watcher,
+        "config_modified",
+        &logger,
+    ));
+    assert_eq!(cfg.location.id, "tw-hsinchu-east");
+    assert_eq!(orientation, Orientation::Portrait);
+    assert!(cfg.sync.schedule_file.is_some());
+
+    // 2. Corrupt config.json temporarily => reload fails safely without clobbering active config
+    fs::write(&cfg_path, "{ invalid json").expect("write broken config");
+    assert!(!reload_config_in_place(
+        &cfg_path,
+        &mut cfg,
+        &mut spec,
+        &mut orientation,
+        false,
+        &mut watcher,
+        "sighup",
+        &logger,
+    ));
+    assert_eq!(cfg.location.id, "tw-hsinchu-east");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sleep_loop_interrupts_promptly_on_usb_awake_reload_trigger() {
+    use reink_standalone::config::DevicePlatform;
+    use reink_standalone::fbink::DeviceBatteryInfo;
+    use reink_standalone::kobo::{request_reload, reset_reload_flag, reset_termination_flag};
+    use reink_standalone::platform::{
+        ConfigReloadWatcher, PlatformBackend, PlatformSleepOutcome, sleep_until_next_with_platform,
+    };
+
+    struct MockUsbAwakeKindle;
+    impl PlatformBackend for MockUsbAwakeKindle {
+        fn platform(&self) -> DevicePlatform {
+            DevicePlatform::Kindle
+        }
+        fn supports_fbink_env_probe(&self) -> bool {
+            false
+        }
+        fn read_battery(&self) -> DeviceBatteryInfo {
+            DeviceBatteryInfo {
+                level: Some(95),
+                is_charging: Some(true),
+                usb_online: Some(true),
+            }
+        }
+        fn apply_frontlight(&self, _frontlight: Option<u8>, _warmth: Option<u8>) {}
+        fn stop_native_ui(&mut self, _keep_gui: bool, _logger: &AgentLogger) {}
+        fn restore_native_ui(&mut self, _fbink_bin: &str, _banner: &str, _logger: &AgentLogger) -> bool {
+            true
+        }
+        fn is_native_ui_running(&self) -> bool {
+            false
+        }
+        fn is_wifi_powered_off(&self) -> bool {
+            false
+        }
+        fn wifi_power_off(&mut self, _logger: &AgentLogger) {}
+        fn wifi_power_on(&mut self, _logger: &AgentLogger) {}
+        fn ensure_wifi_connected(&mut self, _timeout_secs: u64, _logger: &AgentLogger) -> Result<u64, String> {
+            Ok(0)
+        }
+        fn disable_autostart(
+            &self,
+            _config: Option<&StandaloneConfig>,
+            _logger: &AgentLogger,
+        ) -> Result<bool, String> {
+            Ok(false)
+        }
+    }
+
+    reset_termination_flag();
+    reset_reload_flag();
+
+    let dir = unique_tmp_dir("sleep-reload");
+    let cfg_path = dir.join("config.json");
+    let flag_path = dir.join("reink-restore");
+    let stop_path = dir.join("STOP");
+    let log_path = dir.join("standalone.log");
+    fs::write(&cfg_path, "{}").expect("write dummy cfg");
+
+    let mut watcher = ConfigReloadWatcher::new(cfg_path, None, true);
+    let mut backend = MockUsbAwakeKindle;
+    let logger = AgentLogger::new(Some(log_path), None, 480, false);
+
+    request_reload();
+    let outcome = sleep_until_next_with_platform(
+        1800,
+        &mut backend,
+        &flag_path,
+        &stop_path,
+        &mut watcher,
+        false,
+        &logger,
+    );
+
+    assert!(matches!(
+        outcome,
+        PlatformSleepOutcome::ReloadRequested { ref reason, .. } if reason == "sighup"
+    ));
+
+    let _ = fs::remove_dir_all(&dir);
+}
