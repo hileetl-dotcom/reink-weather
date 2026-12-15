@@ -58,8 +58,8 @@ export class CwaProviderError extends Error {
 export type CwaTownshipForecastMode = '3d' | '7d' | '3d+7d';
 
 export interface CwaProviderOptions {
-  /** 中央氣象署 Open Data 授權碼（僅由環境變數注入，不可寫死於程式碼或日誌） */
-  apiKey: string;
+  /** 中央氣象署 Open Data 授權碼（支援靜態字串或動態讀取函式，便於執行期熱更新，不可寫死於程式碼或日誌） */
+  apiKey: string | (() => string);
   /** API 基底網址，預設 https://opendata.cwa.gov.tw/api/v1/rest/datastore */
   baseUrl?: string;
   /** 縣市級資料集代碼，MVP 預設 F-C0032-001（一般天氣預報—今明 36 小時） */
@@ -386,7 +386,7 @@ export class CwaProvider implements WeatherProvider {
   readonly name = CWA_PROVIDER_NAME;
   readonly defaultFetchIntervalMinutes: number;
 
-  private readonly apiKey: string;
+  private readonly resolveApiKey: () => string;
   private readonly baseUrl: string;
   private readonly datasetId: string;
   private readonly townshipForecastMode: CwaTownshipForecastMode;
@@ -395,7 +395,9 @@ export class CwaProvider implements WeatherProvider {
   private readonly now: () => Date;
 
   constructor(options: CwaProviderOptions) {
-    this.apiKey = options.apiKey.trim();
+    const apiKeyInput = options.apiKey;
+    this.resolveApiKey =
+      typeof apiKeyInput === 'function' ? () => apiKeyInput().trim() : () => apiKeyInput.trim();
     this.baseUrl = (options.baseUrl ?? CWA_DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.datasetId = options.datasetId ?? CWA_36H_DATASET_ID;
     this.townshipForecastMode = options.townshipForecastMode ?? '3d';
@@ -449,10 +451,11 @@ export class CwaProvider implements WeatherProvider {
       );
     }
 
-    if (!this.apiKey) {
+    const apiKey = this.resolveApiKey();
+    if (!apiKey) {
       throw new CwaProviderError(
         'MISSING_API_KEY',
-        'CWA API key is not configured (set CWA_API_KEY)',
+        '尚未設定中央氣象署 CWA 授權碼（可於後台「氣象來源」頁面填入，或設定環境變數 CWA_API_KEY）',
       );
     }
 
@@ -460,13 +463,14 @@ export class CwaProvider implements WeatherProvider {
     const trimmedTownship = location.township?.trim();
 
     if (trimmedTownship) {
-      return this.fetchTownshipForecast(location, canonicalCounty, trimmedTownship, signal);
+      return this.fetchTownshipForecast(location, canonicalCounty, trimmedTownship, apiKey, signal);
     }
 
     const rawJson = await this.fetchDatasetJson(
       this.datasetId,
       { locationName: canonicalCounty },
       canonicalCounty,
+      apiKey,
       signal,
     );
     const fetchedAt = formatTaipeiIsoTimestamp(this.now());
@@ -477,6 +481,7 @@ export class CwaProvider implements WeatherProvider {
     location: LocationRef,
     canonicalCounty: string,
     rawTownship: string,
+    apiKey: string,
     signal?: AbortSignal,
   ): Promise<NormalizedForecastSlot[]> {
     const townshipRef = findTaiwanTownshipByName(canonicalCounty, rawTownship);
@@ -496,6 +501,7 @@ export class CwaProvider implements WeatherProvider {
         datasets.oneWeek,
         { LocationName: canonicalTownship },
         targetLabel,
+        apiKey,
         signal,
       );
       const fetchedAt = formatTaipeiIsoTimestamp(this.now());
@@ -508,12 +514,14 @@ export class CwaProvider implements WeatherProvider {
           datasets.threeDay,
           { LocationName: canonicalTownship },
           targetLabel,
+          apiKey,
           signal,
         ),
         this.fetchDatasetJson(
           datasets.oneWeek,
           { LocationName: canonicalTownship },
           targetLabel,
+          apiKey,
           signal,
         ),
       ]);
@@ -551,6 +559,7 @@ export class CwaProvider implements WeatherProvider {
       datasets.threeDay,
       { LocationName: canonicalTownship },
       targetLabel,
+      apiKey,
       signal,
     );
     const fetchedAt = formatTaipeiIsoTimestamp(this.now());
@@ -561,6 +570,7 @@ export class CwaProvider implements WeatherProvider {
     datasetId: string,
     queryParams: Record<string, string>,
     targetLabel: string,
+    apiKey: string,
     signal?: AbortSignal,
   ): Promise<unknown> {
     const url = new URL(`${this.baseUrl}/${encodeURIComponent(datasetId)}`);
@@ -577,14 +587,14 @@ export class CwaProvider implements WeatherProvider {
       response = await this.fetchFn(url.toString(), {
         method: 'GET',
         headers: {
-          Authorization: this.apiKey,
+          Authorization: apiKey,
           Accept: 'application/json',
         },
         signal: requestSignal,
       });
     } catch (error) {
       const rawMessage = error instanceof Error ? error.message : String(error);
-      const safeMessage = redactSecret(rawMessage, this.apiKey);
+      const safeMessage = redactSecret(rawMessage, apiKey);
       const isAborted =
         (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) ||
         Boolean(requestSignal?.aborted);
@@ -598,7 +608,7 @@ export class CwaProvider implements WeatherProvider {
     }
 
     if (!response.ok) {
-      const safeStatusText = redactSecret(response.statusText || 'Unknown error', this.apiKey);
+      const safeStatusText = redactSecret(response.statusText || 'Unknown error', apiKey);
       throw new CwaProviderError(
         'HTTP_ERROR',
         `CWA API returned HTTP ${response.status} (${safeStatusText}) for "${targetLabel}"`,
@@ -610,7 +620,7 @@ export class CwaProvider implements WeatherProvider {
       return await response.json();
     } catch (error) {
       const rawMessage = error instanceof Error ? error.message : String(error);
-      const safeMessage = redactSecret(rawMessage, this.apiKey);
+      const safeMessage = redactSecret(rawMessage, apiKey);
       throw new CwaProviderError(
         'INVALID_JSON',
         `CWA API returned invalid JSON for "${targetLabel}": ${safeMessage}`,

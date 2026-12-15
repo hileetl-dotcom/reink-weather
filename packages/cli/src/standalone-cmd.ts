@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createWeatherDatabase } from '../../../apps/api/src/db/index.js';
 import { loadEnvFilesIfPresent } from '../../../apps/api/src/server.js';
+import { resolveEffectiveCwaApiKey } from '../../../apps/api/src/services/provider-secrets.js';
 import {
   StandaloneDeployService,
   getStandaloneRemotePaths,
@@ -302,6 +303,7 @@ export async function runStandaloneCommand(
 
     const service = new StandaloneDeployService({
       assetPaths: assetOverrides,
+      serverCwaApiKey: () => resolveEffectiveCwaApiKey(db),
     });
 
     const nowIso = new Date().toISOString();

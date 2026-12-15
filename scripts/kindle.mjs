@@ -162,19 +162,27 @@ async function fetchPngFromRunningApi(apiBaseUrl, queryParams) {
 async function renderPngInProcess(queryParams) {
   const apiDistApp = resolve(REPO_ROOT, 'apps/api/dist/app.js');
   const apiDistDb = resolve(REPO_ROOT, 'apps/api/dist/db/index.js');
+  const apiDistSecrets = resolve(REPO_ROOT, 'apps/api/dist/services/provider-secrets.js');
   const coreDist = resolve(REPO_ROOT, 'packages/core/dist/index.js');
 
-  if (!existsSync(apiDistApp) || !existsSync(apiDistDb) || !existsSync(coreDist)) {
+  if (
+    !existsSync(apiDistApp) ||
+    !existsSync(apiDistDb) ||
+    !existsSync(apiDistSecrets) ||
+    !existsSync(coreDist)
+  ) {
     throw new Error(
       '找不到建置產物（apps/api/dist 或 packages/core/dist），請先執行 `pnpm build` 或啟動 `pnpm dev:api`。',
     );
   }
 
-  const [{ createApp }, { createWeatherDatabase }, { CwaProvider }] = await Promise.all([
-    import(apiDistApp),
-    import(apiDistDb),
-    import(coreDist),
-  ]);
+  const [{ createApp }, { createWeatherDatabase }, { resolveEffectiveCwaApiKey }, { CwaProvider }] =
+    await Promise.all([
+      import(apiDistApp),
+      import(apiDistDb),
+      import(apiDistSecrets),
+      import(coreDist),
+    ]);
 
   const rawDbPath = process.env.DATABASE_PATH?.trim() || './data/weather.sqlite';
   const dbPath = resolve(REPO_ROOT, 'apps/api', rawDbPath);
@@ -188,7 +196,7 @@ async function renderPngInProcess(queryParams) {
       db,
       providers: [
         new CwaProvider({
-          apiKey: process.env.CWA_API_KEY ?? '',
+          apiKey: () => resolveEffectiveCwaApiKey(db),
           townshipForecastMode,
         }),
       ],

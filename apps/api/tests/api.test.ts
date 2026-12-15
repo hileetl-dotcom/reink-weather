@@ -18,6 +18,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';
 import { createSynthesisEngineFromConfig, loadWeatherAppConfig } from '../src/config.js';
 import { createWeatherDatabase } from '../src/db/index.js';
+import { resolveEffectiveCwaApiKey } from '../src/services/provider-secrets.js';
 
 interface MockProviderController {
   provider: WeatherProvider;
@@ -1030,6 +1031,114 @@ describe('@weather/api - REST API integration (offline)', () => {
     // 3. Invalid summaryMode -> 400
     const badRes = await app.request('/api/forecast?summaryMode=invalid');
     expect(badRes.status).toBe(400);
+
+    db.close();
+  });
+
+  it('persists CWA API key in SQLite with database > env precedence, masks response, and hot-updates provider', async () => {
+    const db = createWeatherDatabase({ path: ':memory:' });
+    let envKey = 'CWA-ENV-SECRET-1111';
+    const receivedKeys: string[] = [];
+
+    const dynamicCwaProvider: WeatherProvider = {
+      id: 'cwa',
+      name: 'CWA Dynamic',
+      defaultFetchIntervalMinutes: 30,
+      supportsLocation: (loc) => loc.countryCode === 'TW',
+      async fetchForecast(location) {
+        const key = resolveEffectiveCwaApiKey(db, () => envKey);
+        if (!key) {
+          throw new Error('MISSING_API_KEY');
+        }
+        receivedKeys.push(key);
+        return TAIPEI_SLOTS.map((slot) => ({ ...slot, locationId: location.id }));
+      },
+    };
+    const mockOpenMeteo = createMockProvider({
+      id: 'open-meteo',
+      slotsByLocationId: { 'tw-taipei': TAIPEI_SLOTS },
+    });
+
+    const app = createApp({
+      db,
+      providers: [dynamicCwaProvider, mockOpenMeteo.provider],
+      envCwaApiKey: () => envKey,
+    });
+
+    await app.request(
+      '/api/default-locations',
+      jsonInit('POST', { locationId: 'tw-taipei', isPrimary: true }),
+    );
+
+    // 1. Initially uses env key and never exposes plaintext key
+    const initialListRes = await app.request('/api/providers');
+    const initialBodyText = await initialListRes.text();
+    expect(initialBodyText).not.toContain('CWA-ENV-SECRET-1111');
+    const initialList = ProviderConfigsListResponseSchema.parse(JSON.parse(initialBodyText));
+    const initialCwa = initialList.items.find((item) => item.providerId === 'cwa')!;
+    const initialOm = initialList.items.find((item) => item.providerId === 'open-meteo')!;
+    expect(initialCwa).toMatchObject({
+      requiresApiKey: true,
+      apiKeyConfigured: true,
+      apiKeySource: 'env',
+      apiKeyHint: 'CWA-****1111',
+      hasStoredApiKey: false,
+      envApiKeyConfigured: true,
+    });
+    expect(initialOm).toMatchObject({ requiresApiKey: false });
+
+    // 2. Saving key via PATCH overrides env key (database > env) and clears stale cache
+    const saveRes = await app.request(
+      '/api/providers/cwa',
+      jsonInit('PATCH', { apiKey: '  CWA-USER-NEWKEY-9876  ' }),
+    );
+    expect(saveRes.status).toBe(200);
+    const saveText = await saveRes.text();
+    expect(saveText).not.toContain('CWA-USER-NEWKEY-9876');
+    const savedCwa = ProviderConfigSchema.parse(JSON.parse(saveText));
+    expect(savedCwa).toMatchObject({
+      requiresApiKey: true,
+      apiKeyConfigured: true,
+      apiKeySource: 'database',
+      apiKeyHint: 'CWA-****9876',
+      hasStoredApiKey: true,
+      envApiKeyConfigured: true,
+    });
+
+    // Dynamic provider immediately picks up database key without restart
+    const forecastRes = await app.request('/api/forecast?startTime=2026-12-11T06:00:00%2B08:00&endTime=2026-12-11T18:00:00%2B08:00');
+    expect(forecastRes.status).toBe(200);
+    expect(receivedKeys).toEqual(['CWA-USER-NEWKEY-9876']);
+
+    // 3. Clearing database key via null falls back to env key
+    const clearRes = await app.request('/api/providers/cwa', jsonInit('PATCH', { apiKey: null }));
+    expect(clearRes.status).toBe(200);
+    const clearedCwa = ProviderConfigSchema.parse(await clearRes.json());
+    expect(clearedCwa).toMatchObject({
+      apiKeyConfigured: true,
+      apiKeySource: 'env',
+      apiKeyHint: 'CWA-****1111',
+      hasStoredApiKey: false,
+      envApiKeyConfigured: true,
+    });
+
+    // 4. When env key is also absent, status becomes none
+    envKey = '';
+    const emptyListRes = await app.request('/api/providers');
+    const emptyList = ProviderConfigsListResponseSchema.parse(await emptyListRes.json());
+    expect(emptyList.items.find((item) => item.providerId === 'cwa')).toMatchObject({
+      apiKeyConfigured: false,
+      apiKeySource: 'none',
+      hasStoredApiKey: false,
+      envApiKeyConfigured: false,
+    });
+
+    // 5. Rejects apiKey on providers that do not require an API key
+    const invalidProviderRes = await app.request(
+      '/api/providers/open-meteo',
+      jsonInit('PATCH', { apiKey: 'should-fail' }),
+    );
+    expect(invalidProviderRes.status).toBe(400);
 
     db.close();
   });

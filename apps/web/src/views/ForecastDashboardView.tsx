@@ -81,6 +81,8 @@ export interface ForecastDashboardViewProps {
   onFilterChange: (next: ForecastQueryFilter, triggerLoad?: boolean) => void;
   onLoadForecast: (options?: { refresh?: boolean; filter?: ForecastQueryFilter }) => Promise<void>;
   onNavigateLocations: () => void;
+  cwaNeedsApiKey?: boolean;
+  onNavigateProviders?: () => void;
 }
 
 function getRainBarColor(probability: number): 'primary' | 'info' | 'warning' | 'error' {
@@ -306,9 +308,12 @@ export function ForecastDashboardView({
   onFilterChange,
   onLoadForecast,
   onNavigateLocations,
+  cwaNeedsApiKey = false,
+  onNavigateProviders,
 }: ForecastDashboardViewProps) {
   const [viewMode, setViewMode] = useState<'timeline' | 'table'>('timeline');
   const [rangeError, setRangeError] = useState<string | null>(null);
+  const [cwaBannerDismissed, setCwaBannerDismissed] = useState(false);
 
   const activeOverrideId = filter.townshipId || filter.countyId;
 
@@ -352,6 +357,23 @@ export function ForecastDashboardView({
 
   return (
     <Stack spacing={3}>
+      {cwaNeedsApiKey && !cwaBannerDismissed && (
+        <Alert
+          severity="info"
+          onClose={() => setCwaBannerDismissed(true)}
+          action={
+            onNavigateProviders ? (
+              <Button color="inherit" size="small" variant="outlined" onClick={onNavigateProviders}>
+                前往設定 CWA 授權碼
+              </Button>
+            ) : undefined
+          }
+        >
+          目前為 <strong>Open-Meteo 免金鑰模式</strong>
+          。若要啟用台灣中央氣象署（CWA）官方預報與雙來源背書融合，可至「氣象來源」直接貼上免費授權碼（免重啟）。
+        </Alert>
+      )}
+
       {/* 查詢控制列 */}
       <Card>
         <CardContent>

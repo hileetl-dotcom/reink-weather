@@ -1,6 +1,6 @@
 {
   "name": "reink-weather-monorepo",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "license": "MIT",
   "description": "Give retired e-readers a second life as a schedule-aware weather dashboard powered by multi-source forecast synthesis and confidence scoring",

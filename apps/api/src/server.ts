@@ -2,7 +2,8 @@ import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
-import { CwaProvider, OpenMeteoProvider } from '@weather/core';
+import { CwaProvider, CWA_PROVIDER_ID, OpenMeteoProvider } from '@weather/core';
+import type { ProviderApiKeySource } from '@weather/shared';
 import { createApp, resolveWebDistDir } from './app.js';
 import { createSynthesisEngineFromConfig, loadWeatherAppConfig } from './config.js';
 import { createWeatherDatabase } from './db/index.js';
@@ -10,6 +11,10 @@ import { DatabaseMaintenanceService } from './services/database-maintenance.js';
 import { EinkDeviceController, type StandaloneAssetPaths } from './services/eink/index.js';
 import { ForecastService } from './services/forecast-service.js';
 import { discoverSuggestedServerUrls } from './services/kindle-pull-schedule.js';
+import {
+  resolveEffectiveCwaApiKey,
+  resolveProviderApiKeyState,
+} from './services/provider-secrets.js';
 
 export interface StartApiServerOptions {
   port?: number;
@@ -34,6 +39,7 @@ export interface StartedApiServer {
   readonly hostname: string;
   readonly databasePath: string;
   readonly webDistDir?: string;
+  readonly cwaApiKeySource: ProviderApiKeySource;
   close(): Promise<void>;
 }
 
@@ -88,9 +94,10 @@ export function startApiServer(options: StartApiServerOptions = {}): Promise<Sta
   const port = options.port ?? Number(process.env.PORT ?? 3000);
   const hostname = options.hostname?.trim() || process.env.HOST?.trim() || '0.0.0.0';
   const db = createWeatherDatabase({ path: options.databasePath ?? process.env.DATABASE_PATH });
+  const resolveCwaApiKey = (): string => resolveEffectiveCwaApiKey(db);
   const providers = [
     new CwaProvider({
-      apiKey: process.env.CWA_API_KEY ?? '',
+      apiKey: resolveCwaApiKey,
       townshipForecastMode: appConfig.cwaTownshipMode,
     }),
     new OpenMeteoProvider({
@@ -110,6 +117,7 @@ export function startApiServer(options: StartApiServerOptions = {}): Promise<Sta
     forecastService,
     standalone: {
       ...(options.standaloneAssetPaths ? { assetPaths: options.standaloneAssetPaths } : {}),
+      serverCwaApiKey: resolveCwaApiKey,
       openMeteoModel: appConfig.openMeteo.model,
       openMeteoDrizzleMaxMm: appConfig.openMeteo.drizzleMaxMm,
       switchToTomorrowHour: appConfig.synthesis.smartDayFocus.switchToTomorrowHour,
@@ -209,11 +217,13 @@ export function startApiServer(options: StartApiServerOptions = {}): Promise<Sta
           process.on('SIGTERM', sigtermHandler);
         }
 
+        const cwaApiKeySource = resolveProviderApiKeyState(db, CWA_PROVIDER_ID).apiKeySource;
         resolveStarted({
           port: info.port,
           hostname,
           databasePath: db.path,
           ...(webDistDir ? { webDistDir } : {}),
+          cwaApiKeySource,
           close,
         });
       },

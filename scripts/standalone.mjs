@@ -367,6 +367,8 @@ async function main() {
 
     const service = new StandaloneDeployService({
       assetPaths: assetOverrides,
+      serverCwaApiKey: () =>
+        db?.providerConfigs.getApiKey('cwa')?.trim() || process.env.CWA_API_KEY?.trim() || '',
     });
 
     const nowIso = new Date().toISOString();

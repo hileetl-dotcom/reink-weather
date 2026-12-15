@@ -8,6 +8,7 @@ import {
 } from '../../../apps/api/src/config.js';
 import { createWeatherDatabase } from '../../../apps/api/src/db/index.js';
 import { loadEnvFilesIfPresent } from '../../../apps/api/src/server.js';
+import { resolveEffectiveCwaApiKey } from '../../../apps/api/src/services/provider-secrets.js';
 import { CwaProvider, OpenMeteoProvider } from '../../../packages/core/src/index.js';
 import {
   getBooleanFlag,
@@ -163,7 +164,7 @@ async function renderPngInProcess(
   try {
     const providers = [
       new CwaProvider({
-        apiKey: process.env.CWA_API_KEY ?? '',
+        apiKey: () => resolveEffectiveCwaApiKey(db),
         townshipForecastMode: appConfig.cwaTownshipMode,
       }),
       new OpenMeteoProvider({

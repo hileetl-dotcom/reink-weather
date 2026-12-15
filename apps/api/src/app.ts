@@ -81,6 +81,10 @@ import {
   KindleController,
   type KindleControllerOptions,
 } from './services/kindle-controller.js';
+import {
+  enrichProviderConfig,
+  providerRequiresApiKey,
+} from './services/provider-secrets.js';
 
 export interface CreateAppOptions {
   /** SQLite 資料庫實例；未提供時自動建立獨立 `:memory:` 資料庫 */
@@ -111,6 +115,8 @@ export interface CreateAppOptions {
    * 未指定時僅提供 `/api/*` 端點。
    */
   webDistDir?: string;
+  /** 可選：覆寫讀取環境變數 CWA_API_KEY 的函式（便於離線測試，預設讀取 process.env.CWA_API_KEY） */
+  envCwaApiKey?: () => string;
 }
 
 function isApiPath(path: string): boolean {
@@ -575,26 +581,51 @@ export function createApp(options: CreateAppOptions = {}): Hono {
 
   // Provider 執行期設定管理
   app.get('/api/providers', (c) => {
-    return c.json({ items: db.providerConfigs.list() });
+    const items = db.providerConfigs
+      .list()
+      .map((item) => enrichProviderConfig(db, item, options.envCwaApiKey));
+    return c.json({ items });
   });
 
   app.patch('/api/providers/:providerId', async (c) => {
     const providerId = c.req.param('providerId');
     const body = await parseJsonBody(c, UpdateProviderConfigRequestSchema);
 
-    const updated = db.providerConfigs.update(providerId, {
-      ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
-      ...(body.fetchIntervalMinutes !== undefined
-        ? { fetchIntervalMinutes: body.fetchIntervalMinutes }
-        : {}),
-      ...(body.weight !== undefined ? { weight: body.weight } : {}),
-    });
+    if (body.apiKey !== undefined && !providerRequiresApiKey(providerId)) {
+      throw new ApiError(
+        400,
+        'INVALID_INPUT',
+        `Provider "${providerId}" does not require an API key`,
+      );
+    }
 
-    if (!updated) {
+    const existing = db.providerConfigs.getById(providerId);
+    if (!existing) {
       throw new ApiError(404, 'NOT_FOUND', `Provider config "${providerId}" not found`);
     }
 
-    return c.json(updated);
+    let updated = existing;
+    if (body.apiKey !== undefined) {
+      updated = db.providerConfigs.setApiKey(providerId, body.apiKey) ?? updated;
+      db.forecastCache.deleteByProvider(providerId);
+    }
+
+    if (
+      body.enabled !== undefined ||
+      body.fetchIntervalMinutes !== undefined ||
+      body.weight !== undefined
+    ) {
+      updated =
+        db.providerConfigs.update(providerId, {
+          ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+          ...(body.fetchIntervalMinutes !== undefined
+            ? { fetchIntervalMinutes: body.fetchIntervalMinutes }
+            : {}),
+          ...(body.weight !== undefined ? { weight: body.weight } : {}),
+        }) ?? updated;
+    }
+
+    return c.json(enrichProviderConfig(db, updated, options.envCwaApiKey));
   });
 
   // 綜合預報查詢端點

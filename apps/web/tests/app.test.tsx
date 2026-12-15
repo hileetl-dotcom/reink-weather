@@ -26,7 +26,7 @@ const taichung = findTaiwanCountyById('tw-taichung')!;
 const daan = findTaiwanTownshipById('tw-taipei-daan')!;
 const beitou = findTaiwanTownshipById('tw-taipei-beitou')!;
 
-function createMockBackend() {
+function createMockBackend(options?: { cwaApiKeyConfigured?: boolean }) {
   let defaultLocations = [
     {
       id: 'dl-daan',
@@ -59,13 +59,33 @@ function createMockBackend() {
     },
   ];
 
-  let providers = [
+  const initialCwaConfigured = options?.cwaApiKeyConfigured ?? true;
+  let providers: Array<{
+    providerId: string;
+    enabled: boolean;
+    fetchIntervalMinutes: number;
+    weight: number;
+    lastFetchedAt?: string;
+    lastError?: string;
+    requiresApiKey?: boolean;
+    apiKeyConfigured?: boolean;
+    apiKeySource?: 'none' | 'env' | 'database';
+    apiKeyHint?: string;
+    hasStoredApiKey?: boolean;
+    envApiKeyConfigured?: boolean;
+  }> = [
     {
       providerId: 'cwa',
       enabled: true,
       fetchIntervalMinutes: 30,
       weight: 1,
-      lastFetchedAt: '2026-12-11T10:00:00+08:00',
+      lastFetchedAt: initialCwaConfigured ? '2026-12-11T10:00:00+08:00' : undefined,
+      requiresApiKey: true,
+      apiKeyConfigured: initialCwaConfigured,
+      apiKeySource: initialCwaConfigured ? 'env' : 'none',
+      ...(initialCwaConfigured ? { apiKeyHint: 'CWA-****0000' } : {}),
+      hasStoredApiKey: false,
+      envApiKeyConfigured: initialCwaConfigured,
     },
   ];
 
@@ -226,18 +246,35 @@ function createMockBackend() {
 
     if (parsedUrl.pathname.startsWith('/api/providers/') && method === 'PATCH') {
       const providerId = parsedUrl.pathname.split('/').pop()!;
-      providers = providers.map((p) =>
-        p.providerId === providerId
-          ? {
-              ...p,
-              ...(typeof body?.enabled === 'boolean' ? { enabled: body.enabled } : {}),
-              ...(typeof body?.fetchIntervalMinutes === 'number'
-                ? { fetchIntervalMinutes: body.fetchIntervalMinutes }
-                : {}),
-              ...(typeof body?.weight === 'number' ? { weight: body.weight } : {}),
-            }
-          : p,
-      );
+      providers = providers.map((p) => {
+        if (p.providerId !== providerId) {
+          return p;
+        }
+        const next = {
+          ...p,
+          ...(typeof body?.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+          ...(typeof body?.fetchIntervalMinutes === 'number'
+            ? { fetchIntervalMinutes: body.fetchIntervalMinutes }
+            : {}),
+          ...(typeof body?.weight === 'number' ? { weight: body.weight } : {}),
+        };
+        if (body && 'apiKey' in body) {
+          const rawKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+          if (rawKey) {
+            next.apiKeyConfigured = true;
+            next.apiKeySource = 'database';
+            next.apiKeyHint = `CWA-****${rawKey.slice(-4)}`;
+            next.hasStoredApiKey = true;
+            next.lastError = undefined;
+          } else {
+            next.hasStoredApiKey = false;
+            next.apiKeyConfigured = Boolean(next.envApiKeyConfigured);
+            next.apiKeySource = next.envApiKeyConfigured ? 'env' : 'none';
+            next.apiKeyHint = next.envApiKeyConfigured ? 'CWA-****0000' : undefined;
+          }
+        }
+        return next;
+      });
       return jsonResponse(providers.find((p) => p.providerId === providerId)!);
     }
 
@@ -981,4 +1018,57 @@ describe('@weather/web - MUI Admin App', () => {
     expect(screen.getByText(/\/api\/render\/eink\.png\?deviceId=generic-pull-3&mode=pull/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '立即推送畫面' })).not.toBeInTheDocument();
   }, 15_000);
+
+  it('guides beginners to configure CWA API key from dashboard and allows saving/clearing key in ProvidersView', async () => {
+    const { mockFetch, requests } = createMockBackend({ cwaApiKeyConfigured: false });
+    globalThis.fetch = mockFetch;
+
+    render(<App />);
+    await screen.findByText('API 連線正常');
+
+    // Dashboard shows beginner-friendly banner when CWA API key is missing
+    const setupButton = await screen.findByRole('button', { name: '前往設定 CWA 授權碼' });
+    fireEvent.click(setupButton);
+
+    // Navigates to ProvidersView with API key input and registration link
+    expect(await screen.findByText('API 授權碼設定（免重啟即生效）')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /前往氣象資料開放平臺免費申請/ })).toHaveAttribute(
+      'href',
+      'https://opendata.cwa.gov.tw/',
+    );
+
+    const keyInput = screen.getByLabelText('中央氣象署授權碼 (CWA_API_KEY)');
+    fireEvent.change(keyInput, { target: { value: 'CWA-DEMO-KEY-9876' } });
+    fireEvent.click(screen.getByRole('button', { name: '儲存金鑰' }));
+
+    await waitFor(() => {
+      expect(
+        requests.some(
+          (req) =>
+            req.method === 'PATCH' &&
+            req.url === '/api/providers/cwa' &&
+            (req.body as { apiKey?: string })?.apiKey === 'CWA-DEMO-KEY-9876',
+        ),
+      ).toBe(true);
+    });
+
+    expect(await screen.findByText('授權碼已設定（網頁後台 · CWA-****9876）')).toBeInTheDocument();
+    expect(requests.some((req) => req.url.includes('/api/forecast') && req.url.includes('refresh=true'))).toBe(
+      true,
+    );
+
+    // Clearing the stored key calls PATCH with apiKey: null
+    fireEvent.click(screen.getByRole('button', { name: '清除金鑰' }));
+    await waitFor(() => {
+      expect(
+        requests.some(
+          (req) =>
+            req.method === 'PATCH' &&
+            req.url === '/api/providers/cwa' &&
+            (req.body as { apiKey?: string | null })?.apiKey === null,
+        ),
+      ).toBe(true);
+    });
+    expect(await screen.findByText('尚未設定授權碼')).toBeInTheDocument();
+  });
 });

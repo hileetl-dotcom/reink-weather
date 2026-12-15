@@ -1,5 +1,4 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 import { startApiServer } from '../../../apps/api/src/server.js';
 import { getBooleanFlag, getNumberFlag, getStringFlag, type FlagValue } from './args.js';
 import {
@@ -24,7 +23,8 @@ export function printStartUsage(): void {
   -h, --help              顯示說明
 
 環境變數提示:
-  - 系統會依序載入：當前目錄 .env → <data-dir>/.env（不覆蓋已存在環境變數）
+  - 免設定檔即可使用：啟動後可直接於網頁後台「氣象來源」貼上免費 CWA 授權碼（免重啟、即存即用）
+  - 亦支援 .env：依序載入 當前目錄 .env → <data-dir>/.env（不覆蓋已存在環境變數；網頁後台設定優先）
   - 未設定 CWA_API_KEY 時仍可直接使用免金鑰的 Open-Meteo 預報
 `);
 }
@@ -63,14 +63,23 @@ export async function runStartCommand(flags: Record<string, FlagValue>): Promise
     installSignalHandlers: true,
   });
 
-  const hasCwaKey = Boolean(process.env.CWA_API_KEY?.trim());
   const hasBundledBinary = existsSync(runtime.assets.standaloneAssets.binaryPath);
-  const userEnvHintPath = join(runtime.dataDir, '.env');
+  const cwaSourceHint =
+    started.cwaApiKeySource === 'database'
+      ? '網頁後台設定'
+      : started.cwaApiKeySource === 'env'
+        ? '.env 環境變數'
+        : null;
+  const webUrl = `http://localhost:${started.port}`;
 
   console.log(`[reink-weather] 資料目錄：${runtime.dataDir}`);
   console.log(`[reink-weather] SQLite：  ${started.databasePath}`);
   console.log(
-    `[reink-weather] 氣象來源：${hasCwaKey ? 'CWA + Open-Meteo（雙來源背書模式）' : `Open-Meteo 免金鑰模式（如需台灣氣象署資料，可於 ${userEnvHintPath} 設定 CWA_API_KEY）`}`,
+    `[reink-weather] 氣象來源：${
+      cwaSourceHint
+        ? `CWA + Open-Meteo（雙來源背書模式，授權碼來源：${cwaSourceHint}）`
+        : `Open-Meteo 免金鑰模式（如需台灣氣象署資料，請開啟 ${webUrl} 前往「氣象來源」貼上免費授權碼，免重啟）`
+    }`,
   );
   console.log(
     `[reink-weather] Standalone ARMv7 執行檔：${hasBundledBinary ? `已內建就緒 (${runtime.assets.standaloneAssets.binaryPath})` : '未內建（可透過 STANDALONE_BINARY_PATH 指定或於 repo 自行編譯）'}`,

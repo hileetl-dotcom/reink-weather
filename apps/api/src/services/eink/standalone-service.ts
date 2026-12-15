@@ -1051,8 +1051,9 @@ export class StandaloneDeployService {
           scope: 'host',
           label: '氣象來源與 CWA API Key',
           status: 'fail',
-          detail: '已勾選寫入 CWA_API_KEY，但未輸入金鑰且伺服器 .env 未設定 CWA_API_KEY',
-          remediation: '請在表單輸入 CWA_API_KEY、於 .env 設定，或取消勾選改用免 Key 純 Open-Meteo 模式。',
+          detail: '已勾選寫入 CWA_API_KEY，但未輸入金鑰且伺服器尚未設定 CWA_API_KEY',
+          remediation:
+            '請在表單輸入 CWA_API_KEY、前往後台「氣象來源」儲存授權碼（或設定 .env），或取消勾選改用免 Key 純 Open-Meteo 模式。',
         });
       }
     } else {

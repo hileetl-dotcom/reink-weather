@@ -180,7 +180,7 @@ describe('Migration 004_eink_devices and Kobo pull script generation', () => {
         .run();
 
       const applied = runMigrations(rawDb, () => new Date('2026-12-14T19:00:00+08:00'));
-      expect(applied).toEqual([4, 5]);
+      expect(applied).toEqual([4, 5, 6]);
 
       const migrated = rawDb
         .prepare('SELECT * FROM eink_devices WHERE id = ?')

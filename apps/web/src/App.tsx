@@ -351,17 +351,65 @@ export function App() {
   const handleUpdateProvider = async (providerId: string, input: UpdateProviderConfigRequest) => {
     setBusy(true);
     try {
-      await updateProviderConfig(providerId, input);
-      const updated = await fetchProviders();
-      setProviders(updated);
-      await loadForecast();
-      showToast('success', `已更新氣象來源「${providerId}」設定`);
+      const updatedOne = await updateProviderConfig(providerId, input);
+      const updatedList = await fetchProviders();
+      setProviders(updatedList);
+
+      const isApiKeyChange = input.apiKey !== undefined;
+      const currentFilter = forecastFilterRef.current;
+      const hasQueryTarget =
+        defaultLocations.length > 0 || Boolean(currentFilter.townshipId || currentFilter.countyId);
+
+      if (hasQueryTarget) {
+        await loadForecast({ refresh: isApiKeyChange });
+      }
+
+      if (input.apiKey !== undefined) {
+        const isCleared = input.apiKey === null || input.apiKey.trim() === '';
+        if (isCleared) {
+          showToast(
+            'success',
+            updatedOne.apiKeySource === 'env'
+              ? '已清除網頁後台金鑰，改用 .env 環境變數設定'
+              : '已清除網頁後台儲存的 CWA 授權碼',
+          );
+        } else {
+          const latestProviders = hasQueryTarget ? await fetchProviders() : updatedList;
+          if (hasQueryTarget) {
+            setProviders(latestProviders);
+          }
+          const latestTarget = latestProviders.find((item) => item.providerId === providerId);
+          if (latestTarget?.lastError) {
+            showToast('error', `已儲存授權碼，但重新抓取失敗：${latestTarget.lastError}`);
+          } else {
+            showToast(
+              'success',
+              hasQueryTarget
+                ? '已儲存 CWA 授權碼並完成雙來源重新抓取'
+                : '已儲存 CWA 授權碼，立即生效',
+            );
+          }
+        }
+      } else {
+        showToast('success', `已更新氣象來源「${providerId}」設定`);
+      }
     } catch (error) {
       showToast('error', `更新氣象來源失敗：${formatErrorMessage(error)}`);
     } finally {
       setBusy(false);
     }
   };
+
+  const cwaNeedsApiKey = useMemo(
+    () =>
+      providers.some(
+        (provider) =>
+          provider.providerId === 'cwa' &&
+          provider.requiresApiKey === true &&
+          provider.apiKeyConfigured === false,
+      ),
+    [providers],
+  );
 
   const counts = useMemo(
     () => ({
@@ -401,6 +449,8 @@ export function App() {
             }}
             onLoadForecast={loadForecast}
             onNavigateLocations={() => setActiveSection('locations')}
+            cwaNeedsApiKey={cwaNeedsApiKey}
+            onNavigateProviders={() => setActiveSection('providers')}
           />
         )}
 

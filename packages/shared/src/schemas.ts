@@ -96,7 +96,12 @@ export const ScheduleEventSchema = z.object({
 
 export type ScheduleEvent = z.infer<typeof ScheduleEventSchema>;
 
-/** Provider 執行期設定（對應 SQLite provider_configs） */
+/** Provider API Key 來源（database 優先於 env，皆無時為 none） */
+export const PROVIDER_API_KEY_SOURCES = ['none', 'env', 'database'] as const;
+export const ProviderApiKeySourceSchema = z.enum(PROVIDER_API_KEY_SOURCES);
+export type ProviderApiKeySource = z.infer<typeof ProviderApiKeySourceSchema>;
+
+/** Provider 執行期設定（對應 SQLite provider_configs，絕不包含明文金鑰） */
 export const ProviderConfigSchema = z.object({
   providerId: z.string().min(1),
   enabled: z.boolean(),
@@ -104,6 +109,18 @@ export const ProviderConfigSchema = z.object({
   weight: z.number().nonnegative(),
   lastFetchedAt: z.string().optional(),
   lastError: z.string().optional(),
+  /** 此來源是否需要 API Key（例如 cwa=true、open-meteo=false） */
+  requiresApiKey: z.boolean().optional(),
+  /** 目前是否已有可用之 API Key（來源可能為網頁後台資料庫或環境變數） */
+  apiKeyConfigured: z.boolean().optional(),
+  /** 目前生效之 API Key 來源（database 優先於 env） */
+  apiKeySource: ProviderApiKeySourceSchema.optional(),
+  /** 僅回傳遮罩提示（例如 CWA-****1234），絕不回傳明文 */
+  apiKeyHint: z.string().optional(),
+  /** 資料庫中是否已儲存自訂 API Key（用於判斷清除後是否回退至環境變數） */
+  hasStoredApiKey: z.boolean().optional(),
+  /** 伺服器環境變數／.env 是否已提供 API Key */
+  envApiKeyConfigured: z.boolean().optional(),
 });
 
 export type ProviderConfig = z.infer<typeof ProviderConfigSchema>;
@@ -340,12 +357,15 @@ export const UpdateProviderConfigRequestSchema = z
     enabled: z.boolean().optional(),
     fetchIntervalMinutes: z.number().int().positive().optional(),
     weight: z.number().nonnegative().optional(),
+    /** 設定或更新 API Key（非空字串儲存至資料庫；null 或空字串清除資料庫內金鑰） */
+    apiKey: z.string().nullable().optional(),
   })
   .refine(
     (data) =>
       data.enabled !== undefined ||
       data.fetchIntervalMinutes !== undefined ||
-      data.weight !== undefined,
+      data.weight !== undefined ||
+      data.apiKey !== undefined,
     {
       message: 'At least one field must be provided for update',
     },

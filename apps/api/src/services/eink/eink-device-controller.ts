@@ -79,6 +79,7 @@ import {
   type RenderedKindlePng,
 } from '../../render/index.js';
 import type { ForecastService } from '../forecast-service.js';
+import { resolveEffectiveCwaApiKey } from '../provider-secrets.js';
 import {
   DEFAULT_KINDLE_SSH_TIMEOUT_MS,
   KindleControlError,
@@ -220,6 +221,7 @@ export class EinkDeviceController {
     };
     this.standaloneService = new StandaloneDeployService({
       now: this.now,
+      serverCwaApiKey: () => resolveEffectiveCwaApiKey(this.db),
       ...options.standalone,
     });
   }

@@ -98,13 +98,13 @@ reink-weather/
   reink-weather
   ```
   ```bash
-  # 更新至最新版
+  # 更新至最新版（有更新版時才需執行）
   npm install -g reink-weather@latest
   ```
 
 3. 打開瀏覽器前往 **`http://localhost:3000`**，即可透過網頁介面設定地區、行程、預覽預報並一鍵佈署 Kindle／Kobo！
 
-> **說明**：設定與資料庫會自動保存在本機 `~/.reink-weather`；預設免金鑰即可使用 **Open-Meteo**。若要整合台灣中央氣象署資料，只需在 `~/.reink-weather/.env`（或目前目錄 `.env`）填入 [氣象資料開放平臺](https://opendata.cwa.gov.tw/) 授權碼 `CWA_API_KEY` 並重新啟動即可。
+> **氣象來源與台灣中央氣象署授權碼**：預設免金鑰即可直接使用 **Open-Meteo**。若要整合台灣中央氣象署官方預報（雙來源背書融合），**無需修改任何設定檔或重啟**——直接在網頁後台前往「**氣象來源**」，點選連結免費取得 [氣象資料開放平臺](https://opendata.cwa.gov.tw/) 授權碼並貼上儲存即可立即生效（Standalone 佈署也會自動沿用）。進階使用者亦可於 `~/.reink-weather/.env`（或目前目錄 `.env`）設定 `CWA_API_KEY`。設定與資料庫均保存在本機 `~/.reink-weather`。
 
 <details>
 <summary><strong>進階用法：CLI 選項、Standalone 與 Kindle 命令列指令（選用）</strong></summary>

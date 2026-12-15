@@ -207,6 +207,42 @@ export class ProviderConfigRepository {
     });
   }
 
+  /** 讀取資料庫中儲存之 Provider API Key（僅供後端內部使用，絕不直接回傳給前端） */
+  getApiKey(providerId: string): string | undefined {
+    const row = this.db
+      .prepare('SELECT api_key FROM provider_configs WHERE provider_id = ?')
+      .get(providerId) as unknown as { api_key: string | null } | undefined;
+
+    const trimmed = row?.api_key?.trim();
+    return trimmed && trimmed.length > 0 ? trimmed : undefined;
+  }
+
+  /**
+   * 寫入或清除 Provider API Key（傳入 null 或空字串時清除資料庫中儲存的金鑰）。
+   * 更新金鑰時同時清除舊的 last_error，便於重新驗證與抓取。
+   */
+  setApiKey(providerId: string, apiKey: string | null): ProviderConfig | undefined {
+    const timestamp = formatTaipeiIsoTimestamp(this.now());
+    const normalized = apiKey?.trim() || null;
+
+    return runInTransaction(this.db, () => {
+      const existing = this.getById(providerId);
+      if (!existing) {
+        return undefined;
+      }
+
+      this.db
+        .prepare(
+          `UPDATE provider_configs
+           SET api_key = ?, last_error = NULL, updated_at = ?
+           WHERE provider_id = ?`,
+        )
+        .run(normalized, timestamp, providerId);
+
+      return this.getById(providerId)!;
+    });
+  }
+
   delete(providerId: string): boolean {
     const result = this.db
       .prepare('DELETE FROM provider_configs WHERE provider_id = ?')

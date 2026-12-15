@@ -256,6 +256,13 @@ export const DATABASE_MIGRATIONS: readonly DatabaseMigration[] = [
         AND lower(ssh_host) NOT LIKE '%usb%';
     `,
   },
+  {
+    version: 6,
+    name: '006_provider_api_key',
+    sql: `
+      ALTER TABLE provider_configs ADD COLUMN api_key TEXT;
+    `,
+  },
 ];
 
 /**

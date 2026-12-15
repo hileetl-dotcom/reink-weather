@@ -32,7 +32,7 @@ export function printRootUsage(version: string): void {
 
 提示:
   - 預設將 SQLite 資料庫與設定存於 ~/.reink-weather（可透過 --data-dir 或 REINK_DATA_DIR 調整）
-  - 免 API Key 即可使用 Open-Meteo；如需整合中央氣象署，於 ~/.reink-weather/.env 填入 CWA_API_KEY
+  - 免 API Key 即可使用 Open-Meteo；如需整合中央氣象署，直接於網頁後台「氣象來源」貼上免費授權碼即可（免重啟；亦支援 .env 設定 CWA_API_KEY）
 `);
 }
 

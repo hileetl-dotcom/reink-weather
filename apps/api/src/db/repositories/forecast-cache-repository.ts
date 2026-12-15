@@ -163,6 +163,19 @@ export class ForecastCacheRepository {
     return Number(result.changes) > 0;
   }
 
+  /** 清除指定 Provider 之所有快取紀錄（例如更換或清除 API Key 時） */
+  deleteByProvider(providerId: string): number {
+    const normalizedProvider = providerId.trim();
+    if (!normalizedProvider) {
+      return 0;
+    }
+    const result = this.db
+      .prepare('DELETE FROM forecast_cache WHERE provider = ?')
+      .run(normalizedProvider);
+
+    return Number(result.changes);
+  }
+
   /** 檢查是否存在截至指定時間點已過期的快取紀錄（純讀取，不觸發磁碟寫入或寫鎖） */
   hasExpired(asOf?: Date): boolean {
     const referenceMs = (asOf ?? this.now()).getTime();

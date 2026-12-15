@@ -1202,7 +1202,7 @@ export function EinkStandalonePanel({
                   size="small"
                   fullWidth
                   type="password"
-                  label="CWA_API_KEY（留空則自動沿用伺服器 .env 設定）"
+                  label="CWA_API_KEY（留空則自動沿用後台「氣象來源」或 .env 設定）"
                   helperText={
                     isKindle
                       ? '金鑰將隔離存放於 /var/local/reink-weather/config.json（不會出現在 USB 隨身碟 /mnt/us），執行安全還原時會自動抹除。'

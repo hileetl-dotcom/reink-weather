@@ -278,6 +278,36 @@ describe('@weather/core - CwaProvider', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('supports dynamic apiKey resolver for runtime hot-updates', async () => {
+    let currentKey = '';
+    const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
+      const headers = new Headers(init?.headers);
+      expect(headers.get('Authorization')).toBe(TEST_FAKE_KEY);
+      return new Response(JSON.stringify(cloneFixture()), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const provider = new CwaProvider({
+      apiKey: () => currentKey,
+      fetchFn: fetchMock,
+      now: () => new Date('2026-12-11T05:00:00Z'),
+    });
+    const taipei = findTaiwanCountyById('tw-taipei')!;
+
+    await expect(provider.fetchForecast(taipei)).rejects.toMatchObject({
+      name: 'CwaProviderError',
+      code: 'MISSING_API_KEY',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    currentKey = `  ${TEST_FAKE_KEY}  `;
+    const slots = await provider.fetchForecast(taipei);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(slots.length).toBeGreaterThan(0);
+  });
+
   it('throws HTTP_ERROR on non-2xx responses and redacts API key', async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => {
       return new Response('Unauthorized', {
