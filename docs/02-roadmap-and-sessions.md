@@ -215,9 +215,9 @@
     - `bin/reink-weather.js` 內建 Node `>= 24.0.0` 友善版本檢查；統一 CLI 支援 `reink-weather [start]`、`standalone <preflight|deploy|sync-schedule|status|restore>`、`kindle <push|watch|kiosk|restore|status>`、`--version` 與 `--help`。
     - 預設將 SQLite 與 `.env` 持久化於 `~/.reink-weather/`（支援 `--data-dir` / `--db` / `--env-file` / `REINK_DATA_DIR` / `DATABASE_PATH` 覆寫），避免 `npx` 快取清理遺失設定。
     - `packages/cli/scripts/build.mjs` 自動打包並複製 `apps/web/dist`、繁體字型子集、`udev` 範本、預編譯 ARMv7 靜態 `reink-standalone`（驗證 32-bit ARM LE ELF 標頭，`--require-standalone-binary` 於發版建置強制檢查）與 npmjs.com 絕對連結版 `README.md` + `LICENSE`（總打包體積僅 **`4.7 MB`**／17 個檔案）。
-  - **GitHub Actions CI 與自動發版工作流程（`.github/workflows/`）**：
-    - `ci.yml`：PR／Push 自動執行 Node 24 TypeScript 型別檢查、建置、Vitest 與 Rust `cargo test` + ARMv7 交叉編譯。
-    - `release.yml`：推送 `v*` tag（或手動 `workflow_dispatch` 附 `dry_run` 預演）自動驗證版號一致、跑完 TS/Rust 測試、免 Docker 交叉編譯 ARMv7 執行檔、打包並於獨立目錄實測 `.tgz`、發佈至 npm（支援 `--provenance` 與 prerelease 自動切 `next` tag）並建立附帶 `reink-standalone-armv7-musleabihf` + `.sha256` 之 GitHub Release。
+  - **零 Secret 資安加固之 GitHub Actions（`.github/workflows/`）與本機 2FA 發版流程**：
+    - 全部 Action 鎖定 40 碼 Commit SHA、停用 `persist-credentials`；`ci.yml` 明確宣告 `permissions: contents: read`。
+    - `release.yml` 僅於 `v*` tag 時以 runner 內建 `gh release create` 產出附帶 `reink-standalone-armv7-musleabihf` + `.sha256` 之 GitHub Release，**不在雲端存放 `NPM_TOKEN`**；npm 發佈改由本機 2FA 執行 `pnpm release:check` → `npm publish ./packages/cli --access public`。
   - **驗證**：`pnpm typecheck`、`pnpm build:cli`、全倉 Vitest **209/209**（`shared` 14 + `core` 90 + `api` 78 + `web` 17 + `cli` 10）全過；以 `npm pack` 打包 `reink-weather-0.2.0.tgz`（`4.7 MB`）並於隔離 `/tmp` 目錄以 `npm install`（僅裝 3 個套件、耗時 `763ms`）端到端實測啟動伺服器、`/api/health`、`/api/render/profiles`、MUI 後台 `/`、SQLite 持久化與內建 ARMv7 執行檔自動就緒。
 
 ### Session 026+（長期選配擴充）

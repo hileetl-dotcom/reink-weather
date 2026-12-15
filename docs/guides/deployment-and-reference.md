@@ -22,6 +22,14 @@ npx reink-weather --port 3000 --data-dir ~/.reink-weather
 - **`.env` 載入順序**：系統依序載入 `--env-file`（若有）→ 當前目錄 `.env` → `~/.reink-weather/.env`（不覆蓋已存在之 Shell 環境變數）。
 - **內建資產**：套件已隨附建置完成之 MUI 管理後台、預編譯 Kobo/Kindle 共用 ARMv7 靜態 `reink-standalone` 執行檔、`udev` 範本與精簡繁體字型子集（Linux 若無系統中文字型，伺服器端 PNG 渲染亦會自動回退使用內建字型子集）。
 - **統一 CLI 子指令**：`npx reink-weather standalone <preflight|deploy|sync-schedule|status|restore>` 與 `npx reink-weather kindle <push|watch|kiosk|restore|status>`。
+- **維護者本機發佈至 npm（2FA，免於 CI 存放 `NPM_TOKEN`）**：
+  ```bash
+  # 1. 一次執行 ARMv7 交叉編譯、型別檢查、CLI 封裝、全套 TS/Rust 測試與 tarball 內容檢視
+  pnpm release:check
+
+  # 2. 確認 packages/cli/package.json 版號無誤後，由本機 2FA 發佈至 npm
+  npm publish ./packages/cli --access public
+  ```
 
 ### 單一服務模式（從原始碼建置）
 

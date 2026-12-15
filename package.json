@@ -15,6 +15,8 @@
     "start": "pnpm --filter @weather/api start",
     "build": "pnpm --filter '!./packages/cli' -r build && pnpm --filter ./packages/cli build",
     "build:cli": "pnpm --filter '!./packages/cli' -r build && pnpm --filter ./packages/cli build:release",
+    "pack:cli": "npm pack --dry-run ./packages/cli",
+    "release:check": "pnpm standalone:build && pnpm typecheck && pnpm build:cli && pnpm test && cargo test --manifest-path devices/eink-standalone/Cargo.toml && npm pack --dry-run ./packages/cli",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "clean": "pnpm -r clean",
