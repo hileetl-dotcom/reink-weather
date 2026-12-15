@@ -6,16 +6,18 @@
 > - **Kobo Clara 2E（FW 4.38.23852）**：本機算圖 `~0.95s`、`FBInk` 全刷 `0.15s`、峰值記憶體 `19.7 MiB`、RTC `mem` 深度休眠誤差 `0s`、冷重連 Wi-Fi `8s`、6 秒熱恢復原廠介面。
 > - **Kindle Paperwhite 5（FW 5.19.2）**：本機 `1236×1648` 算圖 `~1.03s`、`FBInk -a -W GC16` 全刷 `0.15–0.18s`、峰值記憶體 `23.4 MiB`、RTC `mem` 深度休眠誤差 `0s`、`lipc wirelessEnable` 重連 Wi-Fi `7s`、插上 USB 即自動喚醒。
 
+> **相容性與風險提醒**：上述實測數據僅代表特定機型與韌體版本之測試結果。不同代數或韌體之電子紙裝置在路徑、電源管理與驅動行為上可能存在差異；於其他機型使用前建議先完成資料備份，並透過 `preflight` 與 `trial`（安全試驗模式）逐步驗證。完整聲明請參閱 [README](../../README.md#適用範圍與免責聲明)。
+
 ---
 
 ## 1. 特色與安全設計（安全常駐預設模型）
 
 - **零常駐伺服器、零 API Key 即可運作**：預設使用免金鑰的 **Open-Meteo**（支援台灣與全球自訂經緯度）；亦可選擇寫入 `CWA_API_KEY`，自動升級為台灣「CWA 主錨點 + Open-Meteo 背書融合」。
 - **預設「安全常駐模式（重開即回原廠）」**：
-  - Kobo 與 Kindle 預設皆以 `installAutostart: false` 佈署，**不安裝開機自啟、零變磚風險**——任何時候長按電源鍵重開機即 100% 回到原廠閱讀器介面。
+  - Kobo 與 Kindle 預設皆以 `installAutostart: false` 佈署，**不安裝開機自啟、不修改開機流程以降低系統風險**——正常情況下長按電源鍵重開機即可回到原廠閱讀器介面。
   - **Kindle 強制鎖定安全常駐**：執行檔、字型與 `config.json` 隔離寫入 `/var/local/reink-weather`（與 USB 隨身碟 `/mnt/us` 分離，保護選填 `CWA_API_KEY`），日誌與旗標放於 `/mnt/us/reink-weather`，**絕不觸碰唯讀 rootfs**，亦不呼叫易造成 PW5 閃退的 `fbink -e`。
 - **選用「安全試驗模式（Trial Mode）」**：
-  - 適合首次於未知機型快速驗測純電池 RTC 深度休眠喚醒與刷屏：預設 `2` 輪、牆上時間上限 `10` 分鐘、輪間 `30` 秒，**保證自動恢復原廠介面**並寫入 `trial-result.json`。
+  - 適合首次於未知機型快速驗測純電池 RTC 深度休眠喚醒與刷屏：預設 `2` 輪、牆上時間上限 `10` 分鐘、輪間 `30` 秒，結束或超時後**會自動嘗試恢復原廠介面**並寫入 `trial-result.json`。
 - **雙端唯讀環境檢測（Preflight）**：
   - 佈署前自動檢查本機端（ARMv7 ELF 標頭、字型子集、地區座標與金鑰）與裝置端（SSH、root、`armv7l`、`FBInk Image=Yes`、儲存空間、RTC `wakealarm`/`mem`；Kobo 額外檢核 `/dev/ntx_io`、`wpa_supplicant`、觸控節點與 `udev`；Kindle 額外檢核 `lipc-get-prop`、`initctl` 與 USB 喚醒感測）。
 - **（Kobo 進階選配）非侵入式 `udev` 冷開機自啟與 30 秒抗幽靈觸控緩衝頁**：
@@ -130,7 +132,7 @@ pnpm standalone:deploy -- --driver kindle --host kindle-usb --lat 35.6812 --lon 
 
 隨時可透過以下任一方式還原（皆會停止背景程式、移除自啟、抹除 `CWA_API_KEY`、刪除 `schedule.json` 並恢復原生介面）：
 
-1. **物理逃生門（安全常駐模式最直覺）**：長按電源鍵重開機，即 100% 回到原廠 Kindle／Kobo 介面。
+1. **物理逃生門（安全常駐模式最直覺）**：正常情況下長按電源鍵重開機，即可回到原廠 Kindle／Kobo 介面。
 2. **CLI 或 MUI 後台（同時抹除 `CWA_API_KEY`）**：
    - 若裝置正處於純電池深度休眠，先插上 USB 線等待約 10 秒讓裝置自動喚醒並連回 Wi-Fi，再執行：
      ```bash

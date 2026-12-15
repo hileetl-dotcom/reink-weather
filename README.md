@@ -32,7 +32,7 @@
 - **多品牌電子紙與三種運作模式（ADR-011 & ADR-012）**
   - **多解析度向量渲染**：純向量 SVG 搭配 `@resvg/resvg-js`（或裝置端純 Rust `resvg`）輸出高對比 8-bit 灰階 PNG，內建 `kindle-pw5`、`kobo-clara-2e`、`kobo-libra-2`、通用 6"/8" 規格與自訂尺寸（`400–3000 px`），自動支援橫／直式旋轉。
   - **實機驗證多品牌支援**：支援 **Kindle**（Paperwhite 5 實機驗證）、**Kobo**（Clara 2E 實機驗證，含前光＋ComfortLight 色溫與 **6 秒無重開機熱恢復**）及**通用純網址裝置**（`generic-pull`）。
-  - **Kobo & Kindle Standalone 無伺服器模式（ADR-012 & ADR-013）**：雙品牌共用單一 `~3.2 MB` 靜態 Rust ARMv7 執行檔（免 Docker 交叉編譯），不需常駐伺服器、僅連 Wi-Fi 即可獨立抓預報、本機渲染與純電池 RTC 深度休眠；支援 **USB 喚醒離線地點與未來 14 天行程同步（`schedule.json` + `SIGHUP` 即時熱重載、單輪 4 地點上限與同縣市 CWA 快取）**、預設**安全常駐模式（重開機即 100% 回原廠介面，零改動 Kindle 唯讀系統）**、雙端環境檢測、可選安全試驗模式與一鍵還原抹除金鑰／行程隱私。
+  - **Kobo & Kindle Standalone 無伺服器模式（ADR-012 & ADR-013）**：雙品牌共用單一 `~3.2 MB` 靜態 Rust ARMv7 執行檔（免 Docker 交叉編譯），不需常駐伺服器、僅連 Wi-Fi 即可獨立抓預報、本機渲染與純電池 RTC 深度休眠；支援 **USB 喚醒離線地點與未來 14 天行程同步（`schedule.json` + `SIGHUP` 即時熱重載、單輪 4 地點上限與同縣市 CWA 快取）**、預設**安全常駐模式（不安裝開機自啟、重開機即可回到原廠介面，不改動 Kindle 唯讀系統）**、雙端環境檢測、可選安全試驗模式與一鍵還原抹除金鑰／行程隱私。
 - **API-first 與 MUI 管理後台**
   - Hono REST API + Node.js 原生 `node:sqlite`（WAL 模式、SD 卡友善低頻維護，零 C++ 編譯依賴），單一行程即可同時托管 API 與 React + MUI 後台。
 
@@ -155,6 +155,12 @@ pnpm standalone:restore -- --driver kindle --host kindle-usb
 - 本專案原始碼採 **MIT License**。相依套件於安裝／編譯時依各自授權條款使用（其中 Node 端 `@resvg/resvg-js` 與 Rust 端 `resvg` 皆採 **MPL-2.0** 檔案層級弱著佐權授權，未經修改直接作為相依套件使用不影響本專案之 MIT 授權）。
 - `devices/eink-standalone/assets/fonts/` 隨附之精簡繁體中文字型子集衍生自 **Google Noto Sans CJK TC**，依 **[SIL Open Font License 1.1](./devices/eink-standalone/assets/fonts/OFL-1.1.txt)** 授權（重製方式與自訂字型說明見 [字型說明](./devices/eink-standalone/assets/fonts/README.md)）。
 - 裝置端繪圖工具（如 `FBInk`）與伺服器端系統中文字型（如 macOS PingFang / Linux Noto Sans CJK）由使用者執行環境自行提供，不包含於本版本庫內。
+
+---
+
+## 適用範圍與免責聲明
+
+本專案為個人與社群導向之開源工具，僅於有限之實體裝置與韌體環境（如 Kindle Paperwhite 5、Kobo Clara 2E）完成測試，無法保證適用於所有機型、系統版本或網路環境。部分功能涉及裝置 SSH、系統權限或電源管理操作，使用前請先了解操作內容、做好必要備份並自行評估適用性；另本專案呈現之氣象資訊源自第三方公開資料並經演算法彙整，僅供日常參考。本軟體依 [MIT License](./LICENSE) 以「現況（AS IS）」提供，不附帶任何明示或默示保證。
 
 ---
 

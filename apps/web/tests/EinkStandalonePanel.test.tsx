@@ -104,7 +104,7 @@ describe('EinkStandalonePanel (MUI Standalone Deploy + Safe-Persistent Default +
             { id: 'preflight', label: '雙端環境檢測', status: 'ok', detail: '全部必要項通過' },
             {
               id: 'autostart',
-              label: '安全常駐保護（零改動系統）',
+              label: '安全常駐保護（不改動唯讀系統）',
               status: 'skipped',
               detail: 'Kindle 不安裝開機自啟',
             },
@@ -134,7 +134,7 @@ describe('EinkStandalonePanel (MUI Standalone Deploy + Safe-Persistent Default +
 
     // Kindle shows safe-persistent banner and hides Kobo-only udev/boot-guard options
     expect(
-      screen.getByText(/安全常駐模式（零改動系統）：長按電源鍵重開機即 100% 回到原廠 Kindle 介面/),
+      screen.getByText(/安全常駐模式（不改動唯讀系統）：不安裝開機自啟，重開機即可回到原廠 Kindle 介面/),
     ).toBeInTheDocument();
     expect(screen.queryByText(/啟用冷開機自動接管/)).not.toBeInTheDocument();
     expect(screen.queryByText(/30 秒防誤觸緩衝頁/)).not.toBeInTheDocument();
@@ -242,7 +242,7 @@ describe('EinkStandalonePanel (MUI Standalone Deploy + Safe-Persistent Default +
     );
 
     // Defaults to Safe-Persistent Mode (no blocking warning when autostart is off)
-    expect(screen.getByText(/不安裝開機自啟，重開機即 100% 回到原廠 Kobo 介面/)).toBeInTheDocument();
+    expect(screen.getByText(/不安裝開機自啟以降低系統風險，重開機即可回到原廠 Kobo 介面/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /一鍵佈署安全常駐模式/ })).toBeInTheDocument();
 
     // Run preflight check

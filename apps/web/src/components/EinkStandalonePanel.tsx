@@ -941,7 +941,7 @@ export function EinkStandalonePanel({
             {deployMode === 'trial' ? (
               <Alert severity="info" icon={<ScienceIcon />}>
                 <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                  安全試驗模式（快速驗測工具）：絕不安裝開機自啟，跑完固定輪數或到期後「必定自動恢復原廠介面」
+                  安全試驗模式（快速驗測工具）：不安裝開機自啟，跑完固定輪數或到期後會自動嘗試恢復原廠介面
                 </Typography>
                 <Typography variant="caption" component="div">
                   適合首次驗測純電池 RTC 深度休眠喚醒、Wi-Fi 重連與 FBInk 刷屏，結束後自動寫入{' '}
@@ -951,7 +951,7 @@ export function EinkStandalonePanel({
             ) : !canAutostart ? (
               <Alert severity="success" icon={<SecurityIcon />}>
                 <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                  安全常駐模式（零改動系統）：長按電源鍵重開機即 100% 回到原廠 Kindle 介面
+                  安全常駐模式（不改動唯讀系統）：不安裝開機自啟，重開機即可回到原廠 Kindle 介面
                 </Typography>
                 <Typography variant="caption" component="div">
                   執行檔與設定隔離寫入 <code>/var/local/reink-weather</code>（不寫入唯讀 rootfs、不安裝開機自啟）。拔除 USB 後自動進入純電池 RTC 深度休眠長期獨立運作；插上 USB 充電約 10 秒自動喚醒並可透過後台一鍵還原。
@@ -960,7 +960,7 @@ export function EinkStandalonePanel({
             ) : !installAutostart ? (
               <Alert severity="success" icon={<SecurityIcon />}>
                 <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                  安全常駐模式（預設・零變磚風險）：不安裝開機自啟，重開機即 100% 回到原廠 Kobo 介面
+                  安全常駐模式（預設・不修改開機流程）：不安裝開機自啟以降低系統風險，重開機即可回到原廠 Kobo 介面
                 </Typography>
                 <Typography variant="caption" component="div">
                   拔線後自動透過 RTC 深度休眠長期獨立運作，插上 USB 充電約 10 秒即自動喚醒並可一鍵還原。若需斷電重開機後仍自動接管，可於下方開啟進階「冷開機自動接管（udev）」。
@@ -1254,13 +1254,13 @@ export function EinkStandalonePanel({
             {isKindle ? (
               <Typography variant="caption" component="div">
                 <strong>Kindle 安全常駐與還原說明：</strong>
-                1）<strong>物理逃生門</strong>：Standalone 絕不修改唯讀系統亦不安裝開機自啟，任何時候長按電源鍵重開機即 100% 回到原廠 Kindle 介面；
+                1）<strong>物理逃生門</strong>：Standalone 不修改唯讀系統亦不安裝開機自啟，正常情況下長按電源鍵重開機即可回到原廠 Kindle 介面；
                 2）<strong>插線自動喚醒與遠端還原</strong>：純電池深度休眠期間插上 USB 充電約 10 秒將自動喚醒並維持可 SSH（不會進入深度休眠），可直接點擊本頁「安全還原並清除金鑰」或執行 <code>pnpm standalone:restore -- --driver kindle --host {selectedHost}</code>（約 30–60 秒恢復 <code>lab126_gui</code> 並抹除金鑰）。
               </Typography>
             ) : (
               <Typography variant="caption" component="div">
                 <strong>Kobo 安全還原與實機操作說明：</strong>
-                1）<strong>預設安全常駐</strong>：未勾選冷開機自啟時，長按電源鍵重開機即 100% 回到原廠 Kobo 介面；
+                1）<strong>預設安全常駐</strong>：未勾選冷開機自啟時，正常情況下長按電源鍵重開機即可回到原廠 Kobo 介面；
                 2）<strong>插線喚醒與遠端還原</strong>：Standalone 停用 <code>nickel</code> 期間插上 USB <strong>不會</strong>自動出現電腦磁碟機，但插上 USB 充電約 10 秒將自動喚醒不進深度休眠——可直接點擊本頁「安全還原並清除金鑰」、執行 <code>pnpm standalone:restore</code>，或經 SSH 建立 <code>/mnt/onboard/.kobo/reink-restore</code> 觸發還原；
                 3）若已啟用進階 udev 冷開機自啟，重開機後可於 30 秒緩衝畫面<strong>長按左側退出鈕滿 3 秒</strong>安全還原。
               </Typography>

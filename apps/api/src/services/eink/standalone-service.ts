@@ -2069,16 +2069,16 @@ export class StandaloneDeployService {
     if (!paths.supportsAutostart) {
       steps.push({
         id: 'autostart',
-        label: '安全常駐保護（零改動系統）',
+        label: '安全常駐保護（不改動唯讀系統）',
         status: 'skipped',
-        detail: 'Kindle 採安全常駐模式（不觸碰唯讀 rootfs、不安裝開機自啟；長按電源鍵重開機即 100% 回到原廠介面）',
+        detail: 'Kindle 採安全常駐模式（不觸碰唯讀 rootfs、不安裝開機自啟；重開機即可回到原廠介面）',
       });
     } else if (isTrial) {
       steps.push({
         id: 'autostart',
         label: '非侵入式 udev 開機自啟',
         status: 'skipped',
-        detail: '安全試驗模式強制不安裝 udev 自啟（重開機即保證回到原廠閱讀介面，徹底防變磚）',
+        detail: '安全試驗模式強制不安裝 udev 自啟（不修改開機流程，重開機即可回到原廠閱讀介面）',
       });
     } else if (installAutostart) {
       await ctx.execSsh(
@@ -2101,7 +2101,7 @@ export class StandaloneDeployService {
         id: 'autostart',
         label: '非侵入式 udev 開機自啟',
         status: 'skipped',
-        detail: '採安全常駐模式（未啟用冷開機自啟，已確認停用 udev 規則；重開機即 100% 回到原廠介面）',
+        detail: '採安全常駐模式（未啟用冷開機自啟，已確認停用 udev 規則；重開機即可回到原廠介面）',
       });
     }
 
