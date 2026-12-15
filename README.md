@@ -1,5 +1,6 @@
 # reink-weather
 
+[![npm](https://img.shields.io/npm/v/reink-weather)](https://www.npmjs.com/package/reink-weather)
 [![License](https://img.shields.io/github/license/thomson1973/reink-weather)](./LICENSE)
 ![Node.js](https://img.shields.io/badge/Node.js-%3E%3D24-339933?logo=node.js&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)
@@ -78,15 +79,38 @@ reink-weather/
 
 ## 快速開始
 
-### 方式一：透過 `npx` 直接啟動（免 `git clone`、免安裝 Rust）
+### 方式一：直接啟動（最簡單・免下載原始碼、免安裝 Rust）
 
-只需安裝 **Node.js `>= 24.0.0`**（使用原生 `node:sqlite`），即可直接啟動伺服器與 MUI 管理後台，或透過內建的預編譯 ARMv7 執行檔一鍵佈署 Kobo / Kindle Standalone：
+1. 安裝 **Node.js 24**（`>= 24.0.0`，可至 [nodejs.org](https://nodejs.org/) 下載）。
+2. 在終端機**擇一**方式啟動：
+
+- **免安裝直接執行（一次性快速體驗）**：
+  ```bash
+  npx reink-weather
+  ```
+- **安裝到本機（常使用推薦，啟動較快）**：
+  ```bash
+  # 首次安裝（只需執行一次）
+  npm install -g reink-weather
+  ```
+  ```bash
+  # 之後每次啟動執行
+  reink-weather
+  ```
+  ```bash
+  # 更新至最新版
+  npm install -g reink-weather@latest
+  ```
+
+3. 打開瀏覽器前往 **`http://localhost:3000`**，即可透過網頁介面設定地區、行程、預覽預報並一鍵佈署 Kindle／Kobo！
+
+> **說明**：設定與資料庫會自動保存在本機 `~/.reink-weather`；預設免金鑰即可使用 **Open-Meteo**。若要整合台灣中央氣象署資料，只需在 `~/.reink-weather/.env`（或目前目錄 `.env`）填入 [氣象資料開放平臺](https://opendata.cwa.gov.tw/) 授權碼 `CWA_API_KEY` 並重新啟動即可。
+
+<details>
+<summary><strong>進階用法：CLI 選項、Standalone 與 Kindle 命令列指令（選用）</strong></summary>
 
 ```bash
-# 啟動 API 與 MUI 管理後台（http://localhost:3000，資料持久化於 ~/.reink-weather）
-npx reink-weather
-
-# 常用選項：自訂埠號或資料目錄
+# 自訂埠號或資料目錄
 npx reink-weather --port 3000 --data-dir ~/.reink-weather
 
 # Standalone 無伺服器模式一鍵檢測、佈署、同步行程與安全還原（免安裝 Rust）
@@ -99,9 +123,12 @@ npx reink-weather standalone restore --driver kindle --host kindle-usb
 # Kindle USB/SSH 推圖與控制
 npx reink-weather kindle status --host kindle-usb
 npx reink-weather kindle push --host kindle-usb
+
+# 檢視完整選項說明
+npx reink-weather --help
 ```
 
-> 預設免金鑰即可使用 **Open-Meteo**；若需整合台灣中央氣象署資料，在 `~/.reink-weather/.env`（或目前目錄 `.env`）填入 [氣象資料開放平臺](https://opendata.cwa.gov.tw/) 授權碼 `CWA_API_KEY` 即可。
+</details>
 
 ### 方式二：從原始碼開發與建置
 
