@@ -1719,7 +1719,7 @@ export function EinkDevicesView({ onNotify, onDevicesCountChange }: EinkDevicesV
         onNotify={onNotify}
       />
 
-      {/* Standalone 無伺服器獨立運作模式面板（Kobo 支援） */}
+      {/* Standalone 無伺服器獨立運作模式面板（Kobo / Kindle 支援） */}
       <EinkStandalonePanel
         device={selectedDevice}
         selectedHost={selectedHost}

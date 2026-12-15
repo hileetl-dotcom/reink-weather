@@ -13,6 +13,7 @@ import {
   findTaiwanLocationById,
   resolveEinkDeviceDimensions,
   type EinkDevice,
+  type EinkDeviceDriverType,
   type EinkOrientation,
   type LocationRef,
   type StandaloneDeployMode,
@@ -35,6 +36,11 @@ import {
   type EinkSshExecResult,
 } from './eink-driver.js';
 import {
+  DEFAULT_KINDLE_PULL_PID_FILE,
+  DEFAULT_KINDLE_PULL_REMOTE_DIR,
+} from '../kindle-pull-script.js';
+import { DEFAULT_KINDLE_FBINK_BIN } from '../kindle-controller.js';
+import {
   DEFAULT_KOBO_FBINK_BIN,
   DEFAULT_KOBO_NTX_IO_BIN,
   DEFAULT_KOBO_PULL_PID_FILE,
@@ -54,6 +60,99 @@ export const REMOTE_STANDALONE_PID_FILE = '/tmp/reink-standalone.pid';
 export const REMOTE_STANDALONE_UDEV_RULE = '/etc/udev/rules.d/99-reink-standalone.rules';
 export const REMOTE_STANDALONE_RESTORE_FLAG = '/mnt/onboard/.kobo/reink-restore';
 export const DEFAULT_KOBO_TOUCH_DEVICE = '/dev/input/event1';
+
+export const REMOTE_KINDLE_STANDALONE_BIN_DIR = '/var/local/reink-weather/bin';
+export const REMOTE_KINDLE_STANDALONE_BIN = '/var/local/reink-weather/bin/reink-standalone';
+export const REMOTE_KINDLE_STANDALONE_FONTS_DIR = '/var/local/reink-weather/fonts';
+export const REMOTE_KINDLE_STANDALONE_CONFIG_DIR = '/var/local/reink-weather';
+export const REMOTE_KINDLE_STANDALONE_CONFIG = '/var/local/reink-weather/config.json';
+export const REMOTE_KINDLE_STANDALONE_DATA_DIR = '/mnt/us/reink-weather';
+export const REMOTE_KINDLE_STANDALONE_LOG = '/mnt/us/reink-weather/standalone.log';
+export const REMOTE_KINDLE_STANDALONE_TRIAL_REPORT = '/mnt/us/reink-weather/trial-result.json';
+export const REMOTE_KINDLE_STANDALONE_STOP_FILE = '/mnt/us/reink-weather/STOP';
+export const REMOTE_KINDLE_STANDALONE_RESTORE_FLAG = '/mnt/us/reink-weather/reink-restore';
+
+export type StandalonePlatform = 'kobo' | 'kindle';
+
+export interface StandaloneRemotePaths {
+  platform: StandalonePlatform;
+  displayName: 'Kobo' | 'Kindle';
+  supportsAutostart: boolean;
+  binDir: string;
+  binary: string;
+  bootScript?: string;
+  fontsDir: string;
+  configDir: string;
+  configFile: string;
+  dataDir: string;
+  logFile: string;
+  trialReportFile: string;
+  stopFile: string;
+  pidFile: string;
+  restoreFlag: string;
+  udevRule?: string;
+  appStorageDir: string;
+  userStorageDir: string;
+  pullRemoteDir: string;
+  pullPidFile: string;
+  defaultFbinkBin: string;
+}
+
+/** 依裝置驅動類型取得對應平台之遠端 Standalone 檔案與目錄路徑 */
+export function getStandaloneRemotePaths(driver: EinkDeviceDriverType): StandaloneRemotePaths {
+  if (driver === 'kobo') {
+    return {
+      platform: 'kobo',
+      displayName: 'Kobo',
+      supportsAutostart: true,
+      binDir: REMOTE_STANDALONE_BIN_DIR,
+      binary: REMOTE_STANDALONE_BIN,
+      bootScript: REMOTE_STANDALONE_BOOT_SCRIPT,
+      fontsDir: REMOTE_STANDALONE_FONTS_DIR,
+      configDir: REMOTE_STANDALONE_DATA_DIR,
+      configFile: REMOTE_STANDALONE_CONFIG,
+      dataDir: REMOTE_STANDALONE_DATA_DIR,
+      logFile: REMOTE_STANDALONE_LOG,
+      trialReportFile: REMOTE_STANDALONE_TRIAL_REPORT,
+      stopFile: REMOTE_STANDALONE_STOP_FILE,
+      pidFile: REMOTE_STANDALONE_PID_FILE,
+      restoreFlag: REMOTE_STANDALONE_RESTORE_FLAG,
+      udevRule: REMOTE_STANDALONE_UDEV_RULE,
+      appStorageDir: '/usr/local',
+      userStorageDir: '/mnt/onboard',
+      pullRemoteDir: DEFAULT_KOBO_PULL_REMOTE_DIR,
+      pullPidFile: DEFAULT_KOBO_PULL_PID_FILE,
+      defaultFbinkBin: DEFAULT_KOBO_FBINK_BIN,
+    };
+  }
+  if (driver === 'kindle') {
+    return {
+      platform: 'kindle',
+      displayName: 'Kindle',
+      supportsAutostart: false,
+      binDir: REMOTE_KINDLE_STANDALONE_BIN_DIR,
+      binary: REMOTE_KINDLE_STANDALONE_BIN,
+      fontsDir: REMOTE_KINDLE_STANDALONE_FONTS_DIR,
+      configDir: REMOTE_KINDLE_STANDALONE_CONFIG_DIR,
+      configFile: REMOTE_KINDLE_STANDALONE_CONFIG,
+      dataDir: REMOTE_KINDLE_STANDALONE_DATA_DIR,
+      logFile: REMOTE_KINDLE_STANDALONE_LOG,
+      trialReportFile: REMOTE_KINDLE_STANDALONE_TRIAL_REPORT,
+      stopFile: REMOTE_KINDLE_STANDALONE_STOP_FILE,
+      pidFile: REMOTE_STANDALONE_PID_FILE,
+      restoreFlag: REMOTE_KINDLE_STANDALONE_RESTORE_FLAG,
+      appStorageDir: '/var/local',
+      userStorageDir: '/mnt/us',
+      pullRemoteDir: DEFAULT_KINDLE_PULL_REMOTE_DIR,
+      pullPidFile: DEFAULT_KINDLE_PULL_PID_FILE,
+      defaultFbinkBin: DEFAULT_KINDLE_FBINK_BIN,
+    };
+  }
+  throw new EinkControlError(
+    'EINK_OPERATION_NOT_SUPPORTED',
+    `Driver "${driver}" does not support Standalone deployment`,
+  );
+}
 
 export const STANDALONE_FONT_FILES = [
   'NotoSansCJKtc-Subset-Medium.otf',
@@ -86,12 +185,13 @@ export interface ResolvedStandaloneLocation {
 export interface StandaloneConfigPayload {
   schemaVersion: 1;
   device: {
+    platform: StandalonePlatform;
     profileId: string;
     width: number;
     height: number;
     orientation: EinkOrientation;
     fbinkBin: string;
-    ntxIoBin: string;
+    ntxIoBin?: string;
     fontPaths: string[];
     frontlightLevel: number | null;
     warmthLevel: number | null;
@@ -135,14 +235,17 @@ export interface StandaloneConfigPayload {
     timezoneOffsetMinutes: number;
   };
   bootGuard: {
-    countdownSeconds: number;
-    countdownStepSeconds: number;
-    restoreHoldSeconds: number;
-    enterNowMinPressMs: number;
+    countdownSeconds?: number;
+    countdownStepSeconds?: number;
+    restoreHoldSeconds?: number;
+    enterNowMinPressMs?: number;
     restoreFlagPath: string;
-    touchDevice: string;
-    udevRulePath: string;
-    bootScriptPath: string;
+    touchDevice?: string;
+    udevRulePath?: string;
+    bootScriptPath?: string;
+  };
+  sync: {
+    reloadOnConfigChange: boolean;
   };
 }
 
@@ -343,19 +446,21 @@ export function buildStandaloneConfigPayload(params: {
   bootGuardCountdownSeconds: number;
   touchDevice: string;
 }): StandaloneConfigPayload {
+  const paths = getStandaloneRemotePaths(params.device.driver);
   const dims = resolveEinkDeviceDimensions(params.device);
   const cwaActive = params.cwaApiKey.trim().length > 0 && params.location.countryCode === 'TW';
 
   return {
     schemaVersion: 1,
     device: {
+      platform: paths.platform,
       profileId: params.device.deviceProfileId,
       width: dims.portraitWidth,
       height: dims.portraitHeight,
       orientation: params.orientation,
       fbinkBin: params.fbinkBin,
-      ntxIoBin: DEFAULT_KOBO_NTX_IO_BIN,
-      fontPaths: STANDALONE_FONT_FILES.map((f) => `${REMOTE_STANDALONE_FONTS_DIR}/${f}`),
+      ...(paths.platform === 'kobo' ? { ntxIoBin: DEFAULT_KOBO_NTX_IO_BIN } : {}),
+      fontPaths: STANDALONE_FONT_FILES.map((f) => `${paths.fontsDir}/${f}`),
       frontlightLevel: params.frontlight,
       warmthLevel: params.warmth,
     },
@@ -397,15 +502,23 @@ export function buildStandaloneConfigPayload(params: {
       nightEndHour: params.nightEndHour,
       timezoneOffsetMinutes: 480,
     },
-    bootGuard: {
-      countdownSeconds: params.bootGuardCountdownSeconds,
-      countdownStepSeconds: 5,
-      restoreHoldSeconds: 3,
-      enterNowMinPressMs: 150,
-      restoreFlagPath: REMOTE_STANDALONE_RESTORE_FLAG,
-      touchDevice: params.touchDevice,
-      udevRulePath: REMOTE_STANDALONE_UDEV_RULE,
-      bootScriptPath: REMOTE_STANDALONE_BOOT_SCRIPT,
+    bootGuard:
+      paths.platform === 'kobo'
+        ? {
+            countdownSeconds: params.bootGuardCountdownSeconds,
+            countdownStepSeconds: 5,
+            restoreHoldSeconds: 3,
+            enterNowMinPressMs: 150,
+            restoreFlagPath: paths.restoreFlag,
+            touchDevice: params.touchDevice,
+            udevRulePath: paths.udevRule,
+            bootScriptPath: paths.bootScript,
+          }
+        : {
+            restoreFlagPath: paths.restoreFlag,
+          },
+    sync: {
+      reloadOnConfigChange: true,
     },
   };
 }
@@ -469,41 +582,70 @@ function sanitizeReason(raw: string | undefined): string {
   return SAFE_REASON_PATTERN.test(candidate) ? candidate : 'dashboard_restore';
 }
 
-function buildRemotePreflightCommand(fbinkBin: string, touchDevice: string): string {
-  return [
+function buildRemotePreflightCommand(
+  paths: StandaloneRemotePaths,
+  fbinkBin: string,
+  touchDevice: string,
+): string {
+  const b64Expr = (file: string) =>
+    `if command -v base64 >/dev/null 2>&1; then base64 ${file} 2>/dev/null | tr -d '\\r\\n'; else openssl base64 -A -in ${file} 2>/dev/null | tr -d '\\r\\n'; fi`;
+
+  const commonHead = [
     'echo "REINK_PROBE_BEGIN=1"',
     'echo "UID_VAL=$(id -u 2>/dev/null || echo unknown)"',
     'echo "ARCH=$(uname -m 2>/dev/null || echo unknown)"',
-    `if [ -x ${fbinkBin} ]; then echo "FBINK_EXEC=1"; FBINK_HELP=$(${fbinkBin} --help 2>&1); FBINK_LINE=$(printf '%s\\n' "$FBINK_HELP" | grep -m1 '^FBInk v'); if printf '%s\\n' "$FBINK_HELP" | grep -qiE 'Supported image formats.*PNG|--image|Image=Yes'; then echo "FBINK_VER=\${FBINK_LINE:-FBInk} (Image=Yes)"; else echo "FBINK_VER=\${FBINK_LINE:-FBInk} (Image=No)"; fi; else echo "FBINK_EXEC=0"; echo "FBINK_VER="; fi`,
-    'if [ -d /usr/local ] && [ -w /usr/local ]; then echo "ROOTFS_WRITABLE=1"; else echo "ROOTFS_WRITABLE=0"; fi',
-    'echo "ROOTFS_FREE_MB=$(df -m /usr/local 2>/dev/null | awk \'NR==2{print $4}\')"',
-    'if [ -d /mnt/onboard ] && [ -w /mnt/onboard ]; then echo "ONBOARD_WRITABLE=1"; else echo "ONBOARD_WRITABLE=0"; fi',
-    'echo "ONBOARD_FREE_MB=$(df -m /mnt/onboard 2>/dev/null | awk \'NR==2{print $4}\')"',
+    `if [ -x ${fbinkBin} ]; then echo "FBINK_EXEC=1"; FBINK_HELP=$(${fbinkBin} --help 2>&1); FBINK_LINE=$(printf '%s\\n' "$FBINK_HELP" | grep -m1 '^FBInk '); if printf '%s\\n' "$FBINK_HELP" | grep -qiE 'Supported image formats.*PNG|--image|Image=Yes'; then echo "FBINK_VER=\${FBINK_LINE:-FBInk} (Image=Yes)"; else echo "FBINK_VER=\${FBINK_LINE:-FBInk} (Image=No)"; fi; else echo "FBINK_EXEC=0"; echo "FBINK_VER="; fi`,
+    `if [ -d ${paths.appStorageDir} ] && [ -w ${paths.appStorageDir} ]; then echo "ROOTFS_WRITABLE=1"; else echo "ROOTFS_WRITABLE=0"; fi`,
+    `echo "ROOTFS_FREE_MB=$(df -m ${paths.appStorageDir} 2>/dev/null | awk 'END{print $(NF-2)}')"`,
+    `if [ -d ${paths.userStorageDir} ] && [ -w ${paths.userStorageDir} ]; then echo "ONBOARD_WRITABLE=1"; else echo "ONBOARD_WRITABLE=0"; fi`,
+    `echo "ONBOARD_FREE_MB=$(df -m ${paths.userStorageDir} 2>/dev/null | awk 'END{print $(NF-2)}')"`,
     'if [ -e /sys/class/rtc/rtc0/wakealarm ]; then echo "RTC_WAKE_OK=1"; else echo "RTC_WAKE_OK=0"; fi',
     'if grep -qw mem /sys/power/state 2>/dev/null; then echo "PM_MEM_OK=1"; else echo "PM_MEM_OK=0"; fi',
-    'if [ -e /dev/ntx_io ]; then echo "NTX_IO_DEV=1"; else echo "NTX_IO_DEV=0"; fi',
-    'WMOD=$(lsmod 2>/dev/null | awk \'$1=="moal"||$1=="dhd"||$1=="8189fs"||$1=="8723ds"{print $1; exit}\'); echo "WIFI_MODULE=$WMOD"',
-    'if grep -q "network=" /etc/wpa_supplicant/wpa_supplicant.conf 2>/dev/null || grep -q "ssid=" /etc/wpa_supplicant/wpa_supplicant.conf 2>/dev/null; then echo "WPA_CONF_OK=1"; else echo "WPA_CONF_OK=0"; fi',
-    `if [ -e ${touchDevice} ]; then echo "TOUCH_DEV_OK=1"; else echo "TOUCH_DEV_OK=0"; fi`,
-    'if [ -d /etc/udev/rules.d ] && [ -w /etc/udev/rules.d ]; then echo "UDEV_DIR_WRITABLE=1"; else echo "UDEV_DIR_WRITABLE=0"; fi',
-    `if [ -f ${REMOTE_STANDALONE_UDEV_RULE} ]; then echo "AUTOSTART_INSTALLED=1"; else echo "AUTOSTART_INSTALLED=0"; fi`,
-    `if [ -x ${REMOTE_STANDALONE_BIN} ]; then echo "STANDALONE_INSTALLED=1"; else echo "STANDALONE_INSTALLED=0"; fi`,
-    `SPID=$(pidof reink-standalone 2>/dev/null | awk '{print $1}'); if [ -z "$SPID" ] && [ -f ${REMOTE_STANDALONE_PID_FILE} ]; then CPID=$(cat ${REMOTE_STANDALONE_PID_FILE} 2>/dev/null); if [ -n "$CPID" ] && [ -d "/proc/$CPID" ]; then SPID="$CPID"; fi; fi; if [ -n "$SPID" ]; then echo "STANDALONE_RUNNING=1"; echo "STANDALONE_PID=$SPID"; else echo "STANDALONE_RUNNING=0"; echo "STANDALONE_PID="; fi`,
-    `PPID_VAL=""; if [ -f ${DEFAULT_KOBO_PULL_PID_FILE} ]; then TPID=$(cat ${DEFAULT_KOBO_PULL_PID_FILE} 2>/dev/null); if [ -n "$TPID" ] && [ -d "/proc/$TPID" ]; then PPID_VAL="$TPID"; fi; fi; if [ -n "$PPID_VAL" ]; then echo "PULL_RUNNING=1"; else echo "PULL_RUNNING=0"; fi`,
-    `if [ -f ${REMOTE_STANDALONE_TRIAL_REPORT} ]; then echo "TRIAL_REPORT_B64=$(base64 ${REMOTE_STANDALONE_TRIAL_REPORT} 2>/dev/null | tr -d '\\r\\n')"; else echo "TRIAL_REPORT_B64="; fi`,
+  ];
+
+  const platformSpecific =
+    paths.platform === 'kobo'
+      ? [
+          'if [ -e /dev/ntx_io ]; then echo "NTX_IO_DEV=1"; else echo "NTX_IO_DEV=0"; fi',
+          'WMOD=$(lsmod 2>/dev/null | awk \'$1=="moal"||$1=="dhd"||$1=="8189fs"||$1=="8723ds"{print $1; exit}\'); echo "WIFI_MODULE=$WMOD"',
+          'if grep -q "network=" /etc/wpa_supplicant/wpa_supplicant.conf 2>/dev/null || grep -q "ssid=" /etc/wpa_supplicant/wpa_supplicant.conf 2>/dev/null; then echo "WPA_CONF_OK=1"; else echo "WPA_CONF_OK=0"; fi',
+          `if [ -e ${touchDevice} ]; then echo "TOUCH_DEV_OK=1"; else echo "TOUCH_DEV_OK=0"; fi`,
+          'if [ -d /etc/udev/rules.d ] && [ -w /etc/udev/rules.d ]; then echo "UDEV_DIR_WRITABLE=1"; else echo "UDEV_DIR_WRITABLE=0"; fi',
+          `if [ -f ${paths.udevRule} ]; then echo "AUTOSTART_INSTALLED=1"; else echo "AUTOSTART_INSTALLED=0"; fi`,
+        ]
+      : [
+          'if command -v lipc-get-prop >/dev/null 2>&1; then echo "LIPC_OK=1"; else echo "LIPC_OK=0"; fi',
+          'if command -v initctl >/dev/null 2>&1; then echo "INITCTL_OK=1"; else echo "INITCTL_OK=0"; fi',
+          'if [ -e /sys/class/power_supply/bd71827_ac/online ] || [ -e /sys/class/net/usb0/carrier ]; then echo "KINDLE_USB_SENSE=1"; else echo "KINDLE_USB_SENSE=0"; fi',
+          'echo "AUTOSTART_INSTALLED=0"',
+        ];
+
+  const commonTail = [
+    `if [ -x ${paths.binary} ]; then echo "STANDALONE_INSTALLED=1"; else echo "STANDALONE_INSTALLED=0"; fi`,
+    `SPID=$(pidof reink-standalone 2>/dev/null | awk '{print $1}'); if [ -z "$SPID" ] && [ -f ${paths.pidFile} ]; then CPID=$(cat ${paths.pidFile} 2>/dev/null); if [ -n "$CPID" ] && [ -d "/proc/$CPID" ]; then SPID="$CPID"; fi; fi; if [ -n "$SPID" ]; then echo "STANDALONE_RUNNING=1"; echo "STANDALONE_PID=$SPID"; else echo "STANDALONE_RUNNING=0"; echo "STANDALONE_PID="; fi`,
+    `PPID_VAL=""; if [ -f ${paths.pullPidFile} ]; then TPID=$(cat ${paths.pullPidFile} 2>/dev/null); if [ -n "$TPID" ] && [ -d "/proc/$TPID" ]; then PPID_VAL="$TPID"; fi; fi; if [ -n "$PPID_VAL" ]; then echo "PULL_RUNNING=1"; else echo "PULL_RUNNING=0"; fi`,
+    `if [ -f ${paths.trialReportFile} ]; then echo "TRIAL_REPORT_B64=$(${b64Expr(paths.trialReportFile)})"; else echo "TRIAL_REPORT_B64="; fi`,
     'echo "REINK_PROBE_END=1"',
-  ].join('\n');
+  ];
+
+  return [...commonHead, ...platformSpecific, ...commonTail].join('\n');
 }
 
-function buildRemoteStatusCommand(): string {
+function buildRemoteStatusCommand(paths: StandaloneRemotePaths): string {
+  const b64Expr = (file: string) =>
+    `if command -v base64 >/dev/null 2>&1; then base64 ${file} 2>/dev/null | tr -d '\\r\\n'; else openssl base64 -A -in ${file} 2>/dev/null | tr -d '\\r\\n'; fi`;
+  const logsB64Expr = `if command -v base64 >/dev/null 2>&1; then tail -n 20 ${paths.logFile} 2>/dev/null | base64 2>/dev/null | tr -d '\\r\\n'; else tail -n 20 ${paths.logFile} 2>/dev/null | openssl base64 -A 2>/dev/null | tr -d '\\r\\n'; fi`;
+
   return [
     'echo "REINK_STATUS_BEGIN=1"',
-    `if [ -x ${REMOTE_STANDALONE_BIN} ]; then echo "INSTALLED=1"; else echo "INSTALLED=0"; fi`,
-    `SPID=$(pidof reink-standalone 2>/dev/null | awk '{print $1}'); if [ -z "$SPID" ] && [ -f ${REMOTE_STANDALONE_PID_FILE} ]; then CPID=$(cat ${REMOTE_STANDALONE_PID_FILE} 2>/dev/null); if [ -n "$CPID" ] && [ -d "/proc/$CPID" ]; then SPID="$CPID"; fi; fi; if [ -n "$SPID" ]; then echo "RUNNING=1"; echo "PID=$SPID"; else echo "RUNNING=0"; echo "PID="; fi`,
-    `if [ -f ${REMOTE_STANDALONE_UDEV_RULE} ]; then echo "AUTOSTART=1"; else echo "AUTOSTART=0"; fi`,
-    `if [ -f ${REMOTE_STANDALONE_CONFIG} ]; then echo "HAS_CONFIG=1"; echo "CONFIG_B64=$(base64 ${REMOTE_STANDALONE_CONFIG} 2>/dev/null | tr -d '\\r\\n')"; else echo "HAS_CONFIG=0"; echo "CONFIG_B64="; fi`,
-    `if [ -f ${REMOTE_STANDALONE_TRIAL_REPORT} ]; then echo "TRIAL_REPORT_B64=$(base64 ${REMOTE_STANDALONE_TRIAL_REPORT} 2>/dev/null | tr -d '\\r\\n')"; else echo "TRIAL_REPORT_B64="; fi`,
-    `if [ -f ${REMOTE_STANDALONE_LOG} ]; then echo "LOGS_B64=$(tail -n 20 ${REMOTE_STANDALONE_LOG} 2>/dev/null | base64 2>/dev/null | tr -d '\\r\\n')"; else echo "LOGS_B64="; fi`,
+    `if [ -x ${paths.binary} ]; then echo "INSTALLED=1"; else echo "INSTALLED=0"; fi`,
+    `SPID=$(pidof reink-standalone 2>/dev/null | awk '{print $1}'); if [ -z "$SPID" ] && [ -f ${paths.pidFile} ]; then CPID=$(cat ${paths.pidFile} 2>/dev/null); if [ -n "$CPID" ] && [ -d "/proc/$CPID" ]; then SPID="$CPID"; fi; fi; if [ -n "$SPID" ]; then echo "RUNNING=1"; echo "PID=$SPID"; else echo "RUNNING=0"; echo "PID="; fi`,
+    paths.udevRule
+      ? `if [ -f ${paths.udevRule} ]; then echo "AUTOSTART=1"; else echo "AUTOSTART=0"; fi`
+      : 'echo "AUTOSTART=0"',
+    `if [ -f ${paths.configFile} ]; then echo "HAS_CONFIG=1"; echo "CONFIG_B64=$(${b64Expr(paths.configFile)})"; else echo "HAS_CONFIG=0"; echo "CONFIG_B64="; fi`,
+    `if [ -f ${paths.trialReportFile} ]; then echo "TRIAL_REPORT_B64=$(${b64Expr(paths.trialReportFile)})"; else echo "TRIAL_REPORT_B64="; fi`,
+    `if [ -f ${paths.logFile} ]; then echo "LOGS_B64=$(${logsB64Expr})"; else echo "LOGS_B64="; fi`,
     'echo "REINK_STATUS_END=1"',
   ].join('\n');
 }
@@ -547,9 +689,11 @@ export class StandaloneDeployService {
     ctx: StandaloneOperationContext,
     request: Partial<StandalonePreflightRequest> = {},
   ): Promise<StandalonePreflightResponse> {
-    const mode: StandaloneDeployMode = request.mode ?? 'trial';
+    const paths = getStandaloneRemotePaths(ctx.device.driver);
+    const mode: StandaloneDeployMode = request.mode ?? 'production';
     const includeCwaApiKey = request.includeCwaApiKey ?? false;
-    const installAutostart = mode === 'production' && (request.installAutostart ?? true);
+    const installAutostart =
+      paths.supportsAutostart && mode === 'production' && (request.installAutostart ?? false);
     const touchDevice = sanitizeTouchDevice(request.touchDevice);
 
     const checks: StandalonePreflightCheck[] = [];
@@ -611,37 +755,40 @@ export class StandaloneDeployService {
       });
     }
 
-    const udevRuleAsset = join(this.assetPaths.udevDir, '99-reink-standalone.rules');
-    const udevScriptAsset = join(this.assetPaths.udevDir, 'reink-standalone-boot.sh');
-    const udevAssetsOk = existsSync(udevRuleAsset) && existsSync(udevScriptAsset);
-    if (udevAssetsOk) {
-      checks.push({
-        id: 'host-udev-templates',
-        scope: 'host',
-        label: '非侵入式 udev 自啟範本',
-        status: 'pass',
-        detail:
-          mode === 'trial'
-            ? '範本已備齊（本次安全試驗模式不會安裝開機自啟）'
-            : '99-reink-standalone.rules 與啟動腳本皆已就緒',
-      });
-    } else if (installAutostart) {
-      checks.push({
-        id: 'host-udev-templates',
-        scope: 'host',
-        label: '非侵入式 udev 自啟範本',
-        status: 'fail',
-        detail: `缺少 udev 範本檔（目錄：${this.assetPaths.udevDir}）`,
-        remediation: '請確認 devices/eink-standalone/udev/ 目錄內範本檔完整，或取消勾選開機自啟。',
-      });
-    } else {
-      checks.push({
-        id: 'host-udev-templates',
-        scope: 'host',
-        label: '非侵入式 udev 自啟範本',
-        status: 'warn',
-        detail: '缺少本機 udev 範本檔（試驗模式不需安裝自啟，不影響本次測試）',
-      });
+    if (paths.supportsAutostart) {
+      const udevRuleAsset = join(this.assetPaths.udevDir, '99-reink-standalone.rules');
+      const udevScriptAsset = join(this.assetPaths.udevDir, 'reink-standalone-boot.sh');
+      const udevAssetsOk = existsSync(udevRuleAsset) && existsSync(udevScriptAsset);
+      if (udevAssetsOk) {
+        checks.push({
+          id: 'host-udev-templates',
+          scope: 'host',
+          label: '非侵入式 udev 自啟範本',
+          status: 'pass',
+          detail: installAutostart
+            ? '99-reink-standalone.rules 與啟動腳本皆已就緒'
+            : mode === 'trial'
+              ? '範本已備齊（本次安全試驗模式不會安裝開機自啟）'
+              : '範本已備齊（本次採安全常駐模式，不安裝開機自啟）',
+        });
+      } else if (installAutostart) {
+        checks.push({
+          id: 'host-udev-templates',
+          scope: 'host',
+          label: '非侵入式 udev 自啟範本',
+          status: 'fail',
+          detail: `缺少 udev 範本檔（目錄：${this.assetPaths.udevDir}）`,
+          remediation: '請確認 devices/eink-standalone/udev/ 目錄內範本檔完整，或取消勾選開機自啟。',
+        });
+      } else {
+        checks.push({
+          id: 'host-udev-templates',
+          scope: 'host',
+          label: '非侵入式 udev 自啟範本',
+          status: 'warn',
+          detail: '缺少本機 udev 範本檔（本次不需安裝自啟，不影響安全常駐或試驗佈署）',
+        });
+      }
     }
 
     const resolvedLocation = resolveStandaloneLocation({
@@ -707,7 +854,7 @@ export class StandaloneDeployService {
       });
     }
 
-    // ===== 2. 裝置端（Kobo SSH 單次批次探測）檢測 =====
+    // ===== 2. 裝置端（SSH 單次批次探測）檢測 =====
     let deviceInfo: StandalonePreflightResponse['deviceInfo'] = {};
 
     let sshResult: EinkSshExecResult | undefined;
@@ -715,7 +862,7 @@ export class StandaloneDeployService {
     try {
       sshResult = await ctx.execSsh(
         ctx.host,
-        buildRemotePreflightCommand(ctx.fbinkBin, touchDevice),
+        buildRemotePreflightCommand(paths, ctx.fbinkBin, touchDevice),
       );
     } catch (error) {
       sshErrorMessage = error instanceof Error ? error.message : String(error);
@@ -725,21 +872,28 @@ export class StandaloneDeployService {
       checks.push({
         id: 'device-ssh',
         scope: 'device',
-        label: 'Kobo SSH 免密碼連線與指令執行',
+        label: `${paths.displayName} SSH 免密碼連線與指令執行`,
         status: 'fail',
         detail: `無法透過 SSH 連線至「${ctx.host}」：${sshErrorMessage ?? '未知錯誤'}`,
         remediation:
-          '請確認 Kobo 已連上同一 Wi-Fi、螢幕未深度休眠、SSH 主機設定正確且已配置免密碼金鑰（BatchMode=yes）。',
+          paths.platform === 'kindle'
+            ? '請確認 Kindle 已接上 USB（usbnet）或連上同一 Wi-Fi、螢幕未深度休眠、SSH 主機設定正確且已配置免密碼金鑰（BatchMode=yes）。'
+            : '請確認 Kobo 已連上同一 Wi-Fi、螢幕未深度休眠、SSH 主機設定正確且已配置免密碼金鑰（BatchMode=yes）。',
       });
     } else if (!sshResult.stdout.includes('REINK_PROBE_BEGIN=1')) {
       checks.push({
         id: 'device-ssh',
         scope: 'device',
-        label: 'Kobo SSH 免密碼連線與指令執行',
+        label: `${paths.displayName} SSH 免密碼連線與指令執行`,
         status: 'fail',
-        detail: `SSH 已連線至「${ctx.host}」，但未收到探測回傳（疑似 Kobo 原生 initial_ssh_setup.sh 攔截並忽略了 $SSH_ORIGINAL_COMMAND）。`,
+        detail:
+          paths.platform === 'kobo'
+            ? `SSH 已連線至「${ctx.host}」，但未收到探測回傳（疑似 Kobo 原生 initial_ssh_setup.sh 攔截並忽略了 $SSH_ORIGINAL_COMMAND）。`
+            : `SSH 已連線至「${ctx.host}」，但未收到預期的探測輸出。`,
         remediation:
-          '請檢查裝置端 /etc/ssh/initial_ssh_setup.sh 是否在末端補上「if [ -n "$SSH_ORIGINAL_COMMAND" ]; then exec /bin/sh -c "$SSH_ORIGINAL_COMMAND"; fi」。',
+          paths.platform === 'kobo'
+            ? '請檢查裝置端 /etc/ssh/initial_ssh_setup.sh 是否在末端補上「if [ -n "$SSH_ORIGINAL_COMMAND" ]; then exec /bin/sh -c "$SSH_ORIGINAL_COMMAND"; fi」。'
+            : '請確認 Kindle SSH 服務（Dropbear）允許執行遠端 shell 指令且帳號為 root。',
       });
     } else {
       const kv = parseKeyValueLines(sshResult.stdout);
@@ -759,7 +913,11 @@ export class StandaloneDeployService {
       const wpaConfOk = parseOptionalFlag(kv.WPA_CONF_OK) === true;
       const touchDevOk = parseOptionalFlag(kv.TOUCH_DEV_OK) === true;
       const udevDirWritable = parseOptionalFlag(kv.UDEV_DIR_WRITABLE) === true;
-      const autostartInstalled = parseOptionalFlag(kv.AUTOSTART_INSTALLED) === true;
+      const lipcOk = parseOptionalFlag(kv.LIPC_OK) === true;
+      const initctlOk = parseOptionalFlag(kv.INITCTL_OK) === true;
+      const kindleUsbSense = parseOptionalFlag(kv.KINDLE_USB_SENSE) === true;
+      const autostartInstalled =
+        paths.supportsAutostart && parseOptionalFlag(kv.AUTOSTART_INSTALLED) === true;
       const standaloneRunning = parseOptionalFlag(kv.STANDALONE_RUNNING) === true;
       const pullRunning = parseOptionalFlag(kv.PULL_RUNNING) === true;
       const trialReport = decodeTrialReportBase64(kv.TRIAL_REPORT_B64);
@@ -782,7 +940,7 @@ export class StandaloneDeployService {
         checks.push({
           id: 'device-ssh',
           scope: 'device',
-          label: 'Kobo SSH 免密碼連線與 root 權限',
+          label: `${paths.displayName} SSH 免密碼連線與 root 權限`,
           status: 'pass',
           detail: `SSH 自動化通道暢通（${ctx.host}，uid=0）`,
         });
@@ -790,10 +948,10 @@ export class StandaloneDeployService {
         checks.push({
           id: 'device-ssh',
           scope: 'device',
-          label: 'Kobo SSH 免密碼連線與 root 權限',
+          label: `${paths.displayName} SSH 免密碼連線與 root 權限`,
           status: 'fail',
           detail: `目前 SSH 登入使用者非 root（uid=${uidVal || 'unknown'}）`,
-          remediation: '請使用 root 帳號連線至 Kobo（例如 ssh root@<kobo-ip>）。',
+          remediation: `請使用 root 帳號連線至 ${paths.displayName}（例如 ssh root@<device-ip>）。`,
         });
       }
 
@@ -813,11 +971,11 @@ export class StandaloneDeployService {
           label: '裝置 CPU 架構',
           status: 'fail',
           detail: `偵測到「${arch}」，與目前預編譯之 ARMv7 執行檔不相容`,
-          remediation: '請確認目標裝置為 32-bit ARMv7 Kobo（如 Clara 2E / Libra 2 等），或針對該架構重新編譯。',
+          remediation: `請確認目標裝置為 32-bit ARMv7 ${paths.displayName}，或針對該架構重新編譯。`,
         });
       }
 
-      // 2.3 完整版 FBInk（Image=Yes）
+      // 2.3 完整版 FBInk（Image=Yes，嚴禁呼叫 fbink -e）
       if (!fbinkExec) {
         checks.push({
           id: 'device-fbink',
@@ -825,7 +983,10 @@ export class StandaloneDeployService {
           label: '完整版 FBInk（含 PNG 繪圖支援）',
           status: 'fail',
           detail: `找不到可執行的 FBInk（${ctx.fbinkBin}）`,
-          remediation: '請於 Kobo 安裝完整版 FBInk（含 Image=Yes 支援，建議 v1.25.0）至 /usr/bin/fbink。',
+          remediation:
+            paths.platform === 'kindle'
+              ? `請於 Kindle 確認已安裝完整版 FBInk（預設路徑：${DEFAULT_KINDLE_FBINK_BIN}），或於裝置設定指定 fbinkBin 路徑。`
+              : '請於 Kobo 安裝完整版 FBInk（含 Image=Yes 支援，建議 v1.25.0）至 /usr/bin/fbink。',
         });
       } else if (fbinkImageSupport === false) {
         checks.push({
@@ -834,7 +995,10 @@ export class StandaloneDeployService {
           label: '完整版 FBInk（含 PNG 繪圖支援）',
           status: 'fail',
           detail: `偵測到精簡版 FBInk（Image=No），無法刷新 PNG 圖片（${fbinkVer ?? ctx.fbinkBin}）`,
-          remediation: 'KFMon 內建版本不含圖檔繪製功能，請改裝完整版 FBInk（Image=Yes）至 /usr/bin/fbink。',
+          remediation:
+            paths.platform === 'kindle'
+              ? `請改裝含 Image=Yes 繪圖支援的完整版 FBInk 至 ${ctx.fbinkBin}。`
+              : 'KFMon 內建版本不含圖檔繪製功能，請改裝完整版 FBInk（Image=Yes）至 /usr/bin/fbink。',
         });
       } else if (fbinkImageSupport === true) {
         checks.push({
@@ -866,16 +1030,20 @@ export class StandaloneDeployService {
           scope: 'device',
           label: '儲存分區可寫性與剩餘空間',
           status: 'pass',
-          detail: `/usr/local 可寫（餘 ${rootfsFreeMb ?? '?'} MB）；/mnt/onboard 可寫（餘 ${onboardFreeMb ?? '?'} MB）`,
+          detail: `${paths.appStorageDir} 可寫（餘 ${rootfsFreeMb ?? '?'} MB）；${paths.userStorageDir} 可寫（餘 ${onboardFreeMb ?? '?'} MB）`,
         });
       } else {
         const problems: string[] = [];
-        if (!rootfsWritable) problems.push('/usr/local 不可寫');
+        if (!rootfsWritable) problems.push(`${paths.appStorageDir} 不可寫`);
         else if (rootfsFreeMb !== undefined && rootfsFreeMb < MIN_ROOTFS_FREE_MB)
-          problems.push(`/usr/local 剩餘僅 ${rootfsFreeMb} MB（建議 ≥ ${MIN_ROOTFS_FREE_MB} MB）`);
-        if (!onboardWritable) problems.push('/mnt/onboard 不可寫');
+          problems.push(
+            `${paths.appStorageDir} 剩餘僅 ${rootfsFreeMb} MB（建議 ≥ ${MIN_ROOTFS_FREE_MB} MB）`,
+          );
+        if (!onboardWritable) problems.push(`${paths.userStorageDir} 不可寫`);
         else if (onboardFreeMb !== undefined && onboardFreeMb < MIN_ONBOARD_FREE_MB)
-          problems.push(`/mnt/onboard 剩餘僅 ${onboardFreeMb} MB（建議 ≥ ${MIN_ONBOARD_FREE_MB} MB）`);
+          problems.push(
+            `${paths.userStorageDir} 剩餘僅 ${onboardFreeMb} MB（建議 ≥ ${MIN_ONBOARD_FREE_MB} MB）`,
+          );
         checks.push({
           id: 'device-storage',
           scope: 'device',
@@ -906,112 +1074,163 @@ export class StandaloneDeployService {
         });
       }
 
-      // 2.6 Wi-Fi 電源控制與已儲存網路
-      const wifiParts: string[] = [];
-      wifiParts.push(ntxIoDev ? '/dev/ntx_io 原生電源控制可用' : '無 /dev/ntx_io（將回退模組卸載）');
-      if (wifiModule) {
-        wifiParts.push(`驅動模組 ${wifiModule}`);
-      }
-      if (wpaConfOk) {
-        checks.push({
-          id: 'device-wifi',
-          scope: 'device',
-          label: 'Wi-Fi 電源控制與已儲存網路',
-          status: ntxIoDev ? 'pass' : 'warn',
-          detail: `${wifiParts.join('、')}；已偵測到儲存的 wpa_supplicant 網路設定`,
-          ...(ntxIoDev
-            ? {}
-            : {
-                remediation:
-                  '此機型無 /dev/ntx_io，強烈建議先以安全試驗模式驗證深度休眠後的 Wi-Fi 冷重連！',
-              }),
-        });
-      } else {
-        checks.push({
-          id: 'device-wifi',
-          scope: 'device',
-          label: 'Wi-Fi 電源控制與已儲存網路',
-          status: 'warn',
-          detail: `${wifiParts.join('、')}；未在 /etc/wpa_supplicant/wpa_supplicant.conf 偵測到已儲存 SSID`,
-          remediation: '若尚未在 Kobo 原生介面連接並記住 Wi-Fi，拔線獨立運作時可能無法自動連網。',
-        });
-      }
-
-      // 2.7 觸控裝置 (evdev)
-      if (touchDevOk) {
-        checks.push({
-          id: 'device-touch',
-          scope: 'device',
-          label: '冷開機緩衝頁觸控節點 (evdev)',
-          status: 'pass',
-          detail: `偵測到 ${touchDevice}（支援 30 秒倒數緩衝與長按 3 秒安全還原）`,
-        });
-      } else {
-        checks.push({
-          id: 'device-touch',
-          scope: 'device',
-          label: '冷開機緩衝頁觸控節點 (evdev)',
-          status: 'warn',
-          detail: `找不到觸控節點 ${touchDevice}（30 秒緩衝頁仍會自動倒數，但無法觸控退出）`,
-          remediation: `若此機型觸控節點不同，可於進階設定覆寫 touchDevice；仍可於插電喚醒或 Wi-Fi 上線時透過後台／SSH 一鍵安全還原，或經 SSH 建立 ${REMOTE_STANDALONE_RESTORE_FLAG} 觸發還原。`,
-        });
-      }
-
-      // 2.8 udev 自啟目錄與衝突程序
-      if (installAutostart && !udevDirWritable) {
-        checks.push({
-          id: 'device-udev',
-          scope: 'device',
-          label: '非侵入式 udev 開機自啟與衝突檢查',
-          status: 'fail',
-          detail: '/etc/udev/rules.d/ 不存在或不可寫，無法安裝開機自啟規則',
-          remediation: '請確認 rootfs 為可寫掛載，或取消勾選開機自啟。',
-        });
-      } else if (pullRunning || standaloneRunning) {
-        const runningList = [
-          pullRunning ? '無線 Pull 模式' : null,
-          standaloneRunning ? '既有 Standalone 代理程式' : null,
-        ].filter(Boolean);
-        checks.push({
-          id: 'device-udev',
-          scope: 'device',
-          label: '非侵入式 udev 開機自啟與衝突檢查',
-          status: 'warn',
-          detail: `偵測到裝置正執行 ${runningList.join('與')}（佈署時將自動優雅停止，避免搶占螢幕與 RTC）`,
-        });
-      } else {
-        checks.push({
-          id: 'device-udev',
-          scope: 'device',
-          label: '非侵入式 udev 開機自啟與衝突檢查',
-          status: 'pass',
-          detail: udevDirWritable
-            ? `/etc/udev/rules.d/ 可寫，無背景衝突程序${autostartInstalled ? '（已安裝 udev 規則）' : ''}`
-            : '無背景衝突程序（本次不需寫入 udev 規則）',
-        });
-      }
-
-      // 2.9 正式常駐模式額外安全提醒：是否已通過安全試驗模式
-      if (mode === 'production') {
-        if (trialReport?.passed) {
+      if (paths.platform === 'kobo') {
+        // 2.6 (Kobo) Wi-Fi 電源控制與已儲存網路
+        const wifiParts: string[] = [];
+        wifiParts.push(
+          ntxIoDev ? '/dev/ntx_io 原生電源控制可用' : '無 /dev/ntx_io（將回退模組卸載）',
+        );
+        if (wifiModule) {
+          wifiParts.push(`驅動模組 ${wifiModule}`);
+        }
+        if (wpaConfOk) {
           checks.push({
-            id: 'device-trial-history',
+            id: 'device-wifi',
             scope: 'device',
-            label: '新機型防變磚試驗紀錄',
-            status: 'pass',
-            detail: `此裝置已通過安全試驗模式（完成 ${trialReport.cyclesSucceeded} 輪、RTC 休眠 ${trialReport.rtcMemSleepCount} 次並成功熱恢復）`,
+            label: 'Wi-Fi 電源控制與已儲存網路',
+            status: ntxIoDev ? 'pass' : 'warn',
+            detail: `${wifiParts.join('、')}；已偵測到儲存的 wpa_supplicant 網路設定`,
+            ...(ntxIoDev
+              ? {}
+              : {
+                  remediation:
+                    '此機型無 /dev/ntx_io，強烈建議先以安全試驗模式驗證深度休眠後的 Wi-Fi 冷重連！',
+                }),
           });
         } else {
           checks.push({
-            id: 'device-trial-history',
+            id: 'device-wifi',
             scope: 'device',
-            label: '新機型防變磚試驗紀錄',
+            label: 'Wi-Fi 電源控制與已儲存網路',
             status: 'warn',
-            detail: trialReport
-              ? `最近一次試驗尚未通過（狀態：${trialReport.status}，原因：${trialReport.lastError ?? trialReport.exitReason}）`
-              : '此裝置尚無「安全試驗模式」通過紀錄',
-            remediation:
-              '不同 Kobo 機型的 RTC／Wi-Fi／觸控驅動略有差異，強烈建議先以「安全試驗模式（不裝開機自啟、自動還原）」跑完 2 輪確認穩定後再切換正式常駐！',
+            detail: `${wifiParts.join('、')}；未在 /etc/wpa_supplicant/wpa_supplicant.conf 偵測到已儲存 SSID`,
+            remediation: '若尚未在 Kobo 原生介面連接並記住 Wi-Fi，拔線獨立運作時可能無法自動連網。',
+          });
+        }
+
+        // 2.7 (Kobo) 觸控裝置 (evdev)
+        if (touchDevOk) {
+          checks.push({
+            id: 'device-touch',
+            scope: 'device',
+            label: '冷開機緩衝頁觸控節點 (evdev)',
+            status: 'pass',
+            detail: `偵測到 ${touchDevice}（支援 30 秒倒數緩衝與長按 3 秒安全還原）`,
+          });
+        } else {
+          checks.push({
+            id: 'device-touch',
+            scope: 'device',
+            label: '冷開機緩衝頁觸控節點 (evdev)',
+            status: 'warn',
+            detail: `找不到觸控節點 ${touchDevice}（30 秒緩衝頁仍會自動倒數，但無法觸控退出）`,
+            remediation: `若此機型觸控節點不同，可於進階設定覆寫 touchDevice；仍可於插電喚醒或 Wi-Fi 上線時透過後台／SSH 一鍵安全還原，或經 SSH 建立 ${paths.restoreFlag} 觸發還原。`,
+          });
+        }
+
+        // 2.8 (Kobo) udev 自啟目錄與衝突程序
+        if (installAutostart && !udevDirWritable) {
+          checks.push({
+            id: 'device-udev',
+            scope: 'device',
+            label: '非侵入式 udev 開機自啟與衝突檢查',
+            status: 'fail',
+            detail: '/etc/udev/rules.d/ 不存在或不可寫，無法安裝開機自啟規則',
+            remediation: '請確認 rootfs 為可寫掛載，或取消勾選開機自啟改用安全常駐模式。',
+          });
+        } else if (pullRunning || standaloneRunning) {
+          const runningList = [
+            pullRunning ? '無線 Pull 模式' : null,
+            standaloneRunning ? '既有 Standalone 代理程式' : null,
+          ].filter(Boolean);
+          checks.push({
+            id: 'device-udev',
+            scope: 'device',
+            label: '非侵入式 udev 開機自啟與衝突檢查',
+            status: 'warn',
+            detail: `偵測到裝置正執行 ${runningList.join('與')}（佈署時將自動優雅停止，避免搶占螢幕與 RTC）`,
+          });
+        } else {
+          checks.push({
+            id: 'device-udev',
+            scope: 'device',
+            label: '非侵入式 udev 開機自啟與衝突檢查',
+            status: 'pass',
+            detail: udevDirWritable
+              ? `/etc/udev/rules.d/ 可寫，無背景衝突程序${autostartInstalled ? '（已安裝 udev 規則）' : ''}`
+              : '無背景衝突程序（本次採安全常駐模式，不需寫入 udev 規則）',
+          });
+        }
+
+        // 2.9 (Kobo) 僅在啟用冷開機自動接管（udev）時提醒是否已通過安全試驗
+        if (mode === 'production' && installAutostart) {
+          if (trialReport?.passed) {
+            checks.push({
+              id: 'device-trial-history',
+              scope: 'device',
+              label: '新機型防變磚試驗紀錄',
+              status: 'pass',
+              detail: `此裝置已通過安全試驗模式（完成 ${trialReport.cyclesSucceeded} 輪、RTC 休眠 ${trialReport.rtcMemSleepCount} 次並成功熱恢復）`,
+            });
+          } else {
+            checks.push({
+              id: 'device-trial-history',
+              scope: 'device',
+              label: '新機型防變磚試驗紀錄',
+              status: 'warn',
+              detail: trialReport
+                ? `最近一次試驗尚未通過（狀態：${trialReport.status}，原因：${trialReport.lastError ?? trialReport.exitReason}）`
+                : '此裝置尚無「安全試驗模式」通過紀錄',
+              remediation:
+                '啟用冷開機自動接管前，強烈建議先跑一次「安全試驗模式（2 輪自動還原）」或改用預設「安全常駐模式（重開即回原廠）」！',
+            });
+          }
+        }
+      } else {
+        // 2.6 (Kindle) 系統控制介面（lipc / initctl）與 USB 喚醒感測
+        if (lipcOk && initctlOk) {
+          checks.push({
+            id: 'device-kindle-tools',
+            scope: 'device',
+            label: 'Kindle 系統介面（lipc / initctl）',
+            status: 'pass',
+            detail: `lipc-get-prop 與 initctl 皆可用（${kindleUsbSense ? '已偵測 USB 喚醒感測節點' : '未偵測到 bd71827_ac/usb0，將回退 lipc isCharging'}）`,
+          });
+        } else {
+          const missing = [
+            !lipcOk ? 'lipc-get-prop' : null,
+            !initctlOk ? 'initctl' : null,
+          ].filter(Boolean);
+          checks.push({
+            id: 'device-kindle-tools',
+            scope: 'device',
+            label: 'Kindle 系統介面（lipc / initctl）',
+            status: 'fail',
+            detail: `缺少 Kindle 系統工具：${missing.join('、')}`,
+            remediation: '請確認目標裝置為標準越獄 Kindle 環境且 PATH 包含 /usr/bin 與 /sbin。',
+          });
+        }
+
+        // 2.7 (Kindle) 背景衝突程序與安全常駐模式確認
+        if (pullRunning || standaloneRunning) {
+          const runningList = [
+            pullRunning ? '無線 Pull 模式' : null,
+            standaloneRunning ? '既有 Standalone 代理程式' : null,
+          ].filter(Boolean);
+          checks.push({
+            id: 'device-conflicts',
+            scope: 'device',
+            label: '背景衝突程序與安全常駐確認',
+            status: 'warn',
+            detail: `偵測到裝置正執行 ${runningList.join('與')}（佈署時將自動優雅停止，避免搶占螢幕與 RTC）`,
+          });
+        } else {
+          checks.push({
+            id: 'device-conflicts',
+            scope: 'device',
+            label: '背景衝突程序與安全常駐確認',
+            status: 'pass',
+            detail: '無背景衝突程序（安全常駐模式：零改動唯讀 rootfs，長按電源鍵重開機即 100% 回原廠 Kindle 介面）',
           });
         }
       }
@@ -1047,11 +1266,14 @@ export class StandaloneDeployService {
   async getDeviceStandaloneState(
     ctx: StandaloneOperationContext,
   ): Promise<StandaloneDeviceStateResponse> {
-    const { stdout } = await ctx.execSsh(ctx.host, buildRemoteStatusCommand());
+    const paths = getStandaloneRemotePaths(ctx.device.driver);
+    const { stdout } = await ctx.execSsh(ctx.host, buildRemoteStatusCommand(paths));
     if (!stdout.includes('REINK_STATUS_BEGIN=1')) {
       throw new EinkControlError(
         'EINK_SSH_ERROR',
-        `Kobo device "${ctx.host}" did not return Standalone status probe output (check /etc/ssh/initial_ssh_setup.sh command forwarding)`,
+        paths.platform === 'kobo'
+          ? `Kobo device "${ctx.host}" did not return Standalone status probe output (check /etc/ssh/initial_ssh_setup.sh command forwarding)`
+          : `${paths.displayName} device "${ctx.host}" did not return Standalone status probe output`,
         { host: ctx.host, deviceId: ctx.device.id },
       );
     }
@@ -1060,7 +1282,8 @@ export class StandaloneDeployService {
     const installed = parseOptionalFlag(kv.INSTALLED) === true;
     const running = parseOptionalFlag(kv.RUNNING) === true;
     const pid = parseOptionalNonNegInt(kv.PID);
-    const autostartInstalled = parseOptionalFlag(kv.AUTOSTART) === true;
+    const autostartInstalled =
+      paths.supportsAutostart && parseOptionalFlag(kv.AUTOSTART) === true;
     const hasConfig = parseOptionalFlag(kv.HAS_CONFIG) === true;
     const trialReport = decodeTrialReportBase64(kv.TRIAL_REPORT_B64);
 
@@ -1108,7 +1331,7 @@ export class StandaloneDeployService {
       driver: ctx.device.driver,
       host: ctx.host,
       installed,
-      binaryPath: REMOTE_STANDALONE_BIN,
+      binaryPath: paths.binary,
       running,
       ...(pid !== undefined && pid > 0 ? { pid } : {}),
       autostartInstalled,
@@ -1166,19 +1389,23 @@ export class StandaloneDeployService {
   }
 
   /**
-   * 一鍵佈署 Standalone 至 Kobo 裝置（內建雙端環境檢測 + 遠端 --check-config 自檢 + 安全試驗模式防變磚保護）。
+   * 一鍵佈署 Standalone 至 Kobo / Kindle 裝置（雙端環境檢測 + 遠端 --check-config 自檢 + 安全常駐預設與安全試驗模式）。
    */
   async deploy(
     ctx: StandaloneOperationContext,
     rawRequest: Partial<StandaloneDeployRequest> = {},
   ): Promise<StandaloneDeployResponse> {
-    const mode: StandaloneDeployMode = rawRequest.mode ?? 'trial';
+    const paths = getStandaloneRemotePaths(ctx.device.driver);
+    const mode: StandaloneDeployMode = rawRequest.mode ?? 'production';
     const isTrial = mode === 'trial';
     const includeCwaApiKey = rawRequest.includeCwaApiKey ?? false;
-    // 防變磚硬規則：安全試驗模式絕對不允許安裝 udev 開機自啟！
-    const installAutostart = isTrial ? false : (rawRequest.installAutostart ?? true);
+    // 安全硬規則：安全試驗模式與 Kindle（唯讀 rootfs）絕對不允許安裝開機自啟；Kobo 預設 false（安全常駐：重開即回原廠）
+    const installAutostart =
+      isTrial || !paths.supportsAutostart ? false : (rawRequest.installAutostart ?? false);
     const startImmediately = rawRequest.startImmediately ?? true;
-    const showBootGuardOnStart = rawRequest.showBootGuardOnStart ?? false;
+    const showBootGuardOnStart = paths.supportsAutostart
+      ? (rawRequest.showBootGuardOnStart ?? false)
+      : false;
     const skipPreflight = rawRequest.skipPreflight ?? false;
     const touchDevice = sanitizeTouchDevice(rawRequest.touchDevice);
 
@@ -1289,16 +1516,16 @@ export class StandaloneDeployService {
       touchDevice,
     });
 
-    // 3. 停止既有 Pull／Standalone 衝突程序；若為試驗模式，強制清除任何殘留 udev 規則防變磚
+    // 3. 停止既有 Pull／Standalone 衝突程序；若為 Kobo 試驗模式，強制清除任何殘留 udev 規則防變磚
     const stopConflictsCmd = [
-      `mkdir -p ${REMOTE_STANDALONE_BIN_DIR} ${REMOTE_STANDALONE_FONTS_DIR} ${REMOTE_STANDALONE_DATA_DIR}`,
-      `if [ -d ${DEFAULT_KOBO_PULL_REMOTE_DIR} ]; then touch ${DEFAULT_KOBO_PULL_REMOTE_DIR}/STOP 2>/dev/null || true; fi`,
-      `if [ -f ${DEFAULT_KOBO_PULL_PID_FILE} ]; then PPID_OLD=$(cat ${DEFAULT_KOBO_PULL_PID_FILE} 2>/dev/null); if [ -n "$PPID_OLD" ]; then kill "$PPID_OLD" 2>/dev/null || true; fi; rm -f ${DEFAULT_KOBO_PULL_PID_FILE}; fi`,
-      `if [ -f ${REMOTE_STANDALONE_PID_FILE} ]; then SPID_OLD=$(cat ${REMOTE_STANDALONE_PID_FILE} 2>/dev/null); if [ -n "$SPID_OLD" ]; then kill "$SPID_OLD" 2>/dev/null || true; fi; rm -f ${REMOTE_STANDALONE_PID_FILE}; fi`,
+      `mkdir -p ${paths.binDir} ${paths.fontsDir} ${paths.configDir} ${paths.dataDir}`,
+      `if [ -d ${paths.pullRemoteDir} ]; then touch ${paths.pullRemoteDir}/STOP 2>/dev/null || true; fi`,
+      `if [ -f ${paths.pullPidFile} ]; then PPID_OLD=$(cat ${paths.pullPidFile} 2>/dev/null); if [ -n "$PPID_OLD" ]; then kill "$PPID_OLD" 2>/dev/null || true; fi; rm -f ${paths.pullPidFile}; fi`,
+      `if [ -f ${paths.pidFile} ]; then SPID_OLD=$(cat ${paths.pidFile} 2>/dev/null); if [ -n "$SPID_OLD" ]; then kill "$SPID_OLD" 2>/dev/null || true; fi; rm -f ${paths.pidFile}; fi`,
       'killall -TERM reink-standalone 2>/dev/null || true',
-      `rm -f ${REMOTE_STANDALONE_STOP_FILE}`,
+      `rm -f ${paths.stopFile}`,
       'echo 0 > /sys/class/rtc/rtc0/wakealarm 2>/dev/null || true',
-      ...(isTrial ? [`rm -f ${REMOTE_STANDALONE_UDEV_RULE}`] : []),
+      ...(isTrial && paths.udevRule ? [`rm -f ${paths.udevRule}`] : []),
       'echo "CLEANED"',
     ].join('\n');
     await ctx.execSsh(ctx.host, stopConflictsCmd);
@@ -1306,16 +1533,17 @@ export class StandaloneDeployService {
       id: 'stop-conflicts',
       label: '清理衝突程序與安全初始化',
       status: 'ok',
-      detail: isTrial
-        ? '已停止既有 Pull/Standalone 並強制確認無 udev 開機自啟規則'
-        : '已停止既有 Pull/Standalone 背景程序並重置 RTC wakealarm',
+      detail:
+        isTrial && paths.udevRule
+          ? '已停止既有 Pull/Standalone 並強制確認無 udev 開機自啟規則'
+          : '已停止既有 Pull/Standalone 背景程序並重置 RTC wakealarm',
     });
 
     // 4. 推送 ARMv7 靜態執行檔（支援 SHA256 去重免重複傳送）
     const binRes = await this.uploadFileWithDedup(
       ctx,
       this.assetPaths.binaryPath,
-      REMOTE_STANDALONE_BIN,
+      paths.binary,
       { executable: true, label: 'reink-standalone' },
     );
     steps.push({
@@ -1323,7 +1551,7 @@ export class StandaloneDeployService {
       label: '佈署 ARMv7 靜態執行檔',
       status: binRes.uploaded ? 'ok' : 'skipped',
       detail: binRes.uploaded
-        ? `已上傳 ${(binRes.bytes / (1024 * 1024)).toFixed(2)} MB 至 ${REMOTE_STANDALONE_BIN}`
+        ? `已上傳 ${(binRes.bytes / (1024 * 1024)).toFixed(2)} MB 至 ${paths.binary}`
         : `裝置端已是最新版本（SHA256 一致，免重傳）`,
     });
 
@@ -1332,7 +1560,7 @@ export class StandaloneDeployService {
     let fontsSkipped = 0;
     for (const fileName of STANDALONE_FONT_FILES) {
       const localFontPath = join(this.assetPaths.fontsDir, fileName);
-      const remoteFontPath = `${REMOTE_STANDALONE_FONTS_DIR}/${fileName}`;
+      const remoteFontPath = `${paths.fontsDir}/${fileName}`;
       const fontRes = await this.uploadFileWithDedup(ctx, localFontPath, remoteFontPath, {
         label: fileName,
       });
@@ -1354,24 +1582,24 @@ export class StandaloneDeployService {
 
     // 6. 寫入 config.json
     const configJson = `${JSON.stringify(configPayload, null, 2)}\n`;
-    const tmpCfg = `${REMOTE_STANDALONE_CONFIG}.tmp`;
+    const tmpCfg = `${paths.configFile}.tmp`;
     await ctx.execSsh(
       ctx.host,
-      `mkdir -p ${REMOTE_STANDALONE_DATA_DIR} && cat > ${tmpCfg} && (chmod 600 ${tmpCfg} 2>/dev/null || true) && mv -f ${tmpCfg} ${REMOTE_STANDALONE_CONFIG} && sync`,
+      `mkdir -p ${paths.configDir} && cat > ${tmpCfg} && (chmod 600 ${tmpCfg} 2>/dev/null || true) && mv -f ${tmpCfg} ${paths.configFile} && sync`,
       Buffer.from(configJson, 'utf8'),
     );
     steps.push({
       id: 'upload-config',
       label: '寫入裝置獨立設定檔 (config.json)',
       status: 'ok',
-      detail: `地區：${resolvedLocation.name}｜方向：${orientation}｜來源：${configPayload.providers.cwa.enabled ? 'CWA + Open-Meteo' : '純 Open-Meteo (零金鑰)'}`,
+      detail: `平台：${paths.displayName}｜地區：${resolvedLocation.name}｜方向：${orientation}｜來源：${configPayload.providers.cwa.enabled ? 'CWA + Open-Meteo' : '純 Open-Meteo (零金鑰)'}`,
     });
 
     // 7. 佈署後遠端自檢（Smoke Check：於裝置端實際執行 --check-config）
     try {
       const smokeRes = await ctx.execSsh(
         ctx.host,
-        `${REMOTE_STANDALONE_BIN} --config ${REMOTE_STANDALONE_CONFIG} --check-config --json`,
+        `${paths.binary} --config ${paths.configFile} --check-config --json`,
       );
       const smokeJson = JSON.parse(smokeRes.stdout.trim()) as {
         ok?: boolean;
@@ -1386,7 +1614,7 @@ export class StandaloneDeployService {
         id: 'smoke-check',
         label: '裝置端實機自檢 (--check-config)',
         status: 'ok',
-        detail: `執行檔可於裝置原生啟動（v${smokeJson.version ?? '0.1.0'}，字型載入 ${smokeJson.fontFaces ?? 0} faces，設定驗證通過）`,
+        detail: `執行檔可於 ${paths.displayName} 原生啟動（v${smokeJson.version ?? '0.1.0'}，字型載入 ${smokeJson.fontFaces ?? 0} faces，設定驗證通過）`,
       });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -1397,9 +1625,16 @@ export class StandaloneDeployService {
       );
     }
 
-    // 8. 非侵入式 udev 開機自啟（試驗模式強制略過防變磚！）
+    // 8. 開機自啟（Kindle 與試驗模式硬性跳過；Kobo 預設安全常駐不安裝，僅顯式勾選時安裝 udev）
     let autostartInstalled = false;
-    if (isTrial) {
+    if (!paths.supportsAutostart) {
+      steps.push({
+        id: 'autostart',
+        label: '安全常駐保護（零改動系統）',
+        status: 'skipped',
+        detail: 'Kindle 採安全常駐模式（不觸碰唯讀 rootfs、不安裝開機自啟；長按電源鍵重開機即 100% 回到原廠介面）',
+      });
+    } else if (isTrial) {
       steps.push({
         id: 'autostart',
         label: '非侵入式 udev 開機自啟',
@@ -1409,25 +1644,25 @@ export class StandaloneDeployService {
     } else if (installAutostart) {
       await ctx.execSsh(
         ctx.host,
-        `${REMOTE_STANDALONE_BIN} --config ${REMOTE_STANDALONE_CONFIG} --binary ${REMOTE_STANDALONE_BIN} --install-autostart --json`,
+        `${paths.binary} --config ${paths.configFile} --binary ${paths.binary} --install-autostart --json`,
       );
       autostartInstalled = true;
       steps.push({
         id: 'autostart',
         label: '非侵入式 udev 開機自啟',
         status: 'ok',
-        detail: `已安裝 ${REMOTE_STANDALONE_UDEV_RULE}（冷開機顯示 ${bootGuardCountdownSeconds} 秒長按緩衝頁）`,
+        detail: `已安裝 ${paths.udevRule}（冷開機顯示 ${bootGuardCountdownSeconds} 秒長按緩衝頁）`,
       });
     } else {
       await ctx.execSsh(
         ctx.host,
-        `${REMOTE_STANDALONE_BIN} --config ${REMOTE_STANDALONE_CONFIG} --uninstall-autostart --json`,
+        `${paths.binary} --config ${paths.configFile} --uninstall-autostart --json`,
       );
       steps.push({
         id: 'autostart',
         label: '非侵入式 udev 開機自啟',
         status: 'skipped',
-        detail: '使用者未勾選開機自啟，已確認停用 udev 規則',
+        detail: '採安全常駐模式（未啟用冷開機自啟，已確認停用 udev 規則；重開機即 100% 回到原廠介面）',
       });
     }
 
@@ -1435,8 +1670,8 @@ export class StandaloneDeployService {
     let started = false;
     if (startImmediately) {
       const daemonArgs = [
-        `${REMOTE_STANDALONE_BIN}`,
-        `--config ${REMOTE_STANDALONE_CONFIG}`,
+        `${paths.binary}`,
+        `--config ${paths.configFile}`,
         '--daemon',
         ...(showBootGuardOnStart ? ['--cold-boot'] : []),
         ...(isTrial
@@ -1445,14 +1680,14 @@ export class StandaloneDeployService {
               `--max-cycles ${trialMaxCycles}`,
               `--max-duration ${trialMaxDurationSeconds}`,
               `--interval ${trialIntervalSeconds}`,
-              `--trial-report ${REMOTE_STANDALONE_TRIAL_REPORT}`,
+              `--trial-report ${paths.trialReportFile}`,
             ]
           : []),
       ].join(' ');
 
       const launchCmd = [
         'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"',
-        `rm -f ${REMOTE_STANDALONE_RESTORE_FLAG} ${REMOTE_STANDALONE_STOP_FILE}`,
+        `rm -f ${paths.restoreFlag} ${paths.stopFile}`,
         `(nohup ${daemonArgs} </dev/null >/dev/null 2>&1 &)`,
         'echo "STANDALONE_STARTED"',
       ].join('\n');
@@ -1464,8 +1699,8 @@ export class StandaloneDeployService {
         label: isTrial ? '啟動安全試驗循環' : '啟動 Standalone 獨立運作模式',
         status: 'ok',
         detail: isTrial
-          ? `已啟動安全試驗模式（上限 ${trialMaxCycles} 輪 / 最長 ${Math.round(trialMaxDurationSeconds / 60)} 分鐘 / 間隔 ${trialIntervalSeconds} 秒），結束後保證自動熱恢復原廠介面`
-          : `已背景啟動 Standalone 獨立模式（每 ${Math.round(refreshIntervalSeconds / 60)} 分鐘更新${showBootGuardOnStart ? '，先顯示 30 秒緩衝頁' : ''}）`,
+          ? `已啟動安全試驗模式（上限 ${trialMaxCycles} 輪 / 最長 ${Math.round(trialMaxDurationSeconds / 60)} 分鐘 / 間隔 ${trialIntervalSeconds} 秒），結束後保證自動恢復原廠介面`
+          : `已背景啟動 Standalone ${autostartInstalled ? '冷開機常駐' : '安全常駐'}模式（每 ${Math.round(refreshIntervalSeconds / 60)} 分鐘更新${showBootGuardOnStart ? '，先顯示 30 秒緩衝頁' : ''}）`,
       });
     } else {
       steps.push({
@@ -1477,8 +1712,10 @@ export class StandaloneDeployService {
     }
 
     const message = isTrial
-      ? `已於 ${ctx.host} 啟動「安全試驗模式」（${trialMaxCycles} 輪／最長 ${Math.round(trialMaxDurationSeconds / 60)} 分鐘，不安裝開機自啟，結束後必定自動熱恢復原廠閱讀介面並產生試驗報告）。`
-      : `已將 Standalone 獨立運作模式佈署至 ${ctx.host}（地區：${resolvedLocation.name}${autostartInstalled ? '，已啟用冷開機 30 秒緩衝自啟' : ''}），拔線後即可脫離伺服器獨立運作。`;
+      ? `已於 ${ctx.host} 啟動「安全試驗模式」（${trialMaxCycles} 輪／最長 ${Math.round(trialMaxDurationSeconds / 60)} 分鐘，不安裝開機自啟，結束後必定自動恢復 ${paths.displayName} 原廠介面並產生試驗報告）。`
+      : autostartInstalled
+        ? `已將 Standalone 獨立運作模式佈署至 ${ctx.host}（地區：${resolvedLocation.name}，已啟用冷開機 30 秒緩衝自啟），拔線後即可脫離伺服器獨立運作。`
+        : `已將 Standalone「安全常駐模式」佈署至 ${ctx.host}（地區：${resolvedLocation.name}，未安裝開機自啟；長按電源鍵重開機即 100% 回到 ${paths.displayName} 原廠介面），拔線後即可脫離伺服器獨立運作。`;
 
     return StandaloneDeployResponseSchema.parse({
       ok: true,
@@ -1509,32 +1746,48 @@ export class StandaloneDeployService {
   }
 
   /**
-   * 遠端安全還原 Standalone：停用 udev 自啟、抹除 CWA_API_KEY（或刪除整份 config.json）並 6 秒熱恢復原廠介面。
+   * 遠端安全還原 Standalone：停止背景程序、移除自啟（若支援）、抹除 CWA_API_KEY（或刪除整份 config.json）並恢復原生介面。
    */
   async restore(
     ctx: StandaloneOperationContext,
     rawRequest: Partial<StandaloneRestoreRequest> = {},
   ): Promise<StandaloneRestoreResponse> {
+    const paths = getStandaloneRemotePaths(ctx.device.driver);
     const wipeConfig = rawRequest.wipeConfig ?? false;
     const reason = sanitizeReason(rawRequest.reason);
 
+    const fallbackLines =
+      paths.platform === 'kindle'
+        ? [
+            `  rm -f ${paths.restoreFlag} ${paths.stopFile} ${paths.pidFile}`,
+            '  killall -TERM reink-standalone 2>/dev/null || true',
+            '  echo 0 > /sys/class/rtc/rtc0/wakealarm 2>/dev/null || true',
+            '  lipc-set-prop com.lab126.cmd wirelessEnable 1 2>/dev/null || true',
+            '  lipc-set-prop com.lab126.powerd preventScreenSaver 0 2>/dev/null || true',
+            '  lipc-set-prop com.lab126.powerd disableScreenOff 0 2>/dev/null || true',
+            '  if ! initctl status lab126_gui 2>/dev/null | grep -q "running"; then initctl start lab126_gui 2>/dev/null || true; fi',
+            `  rm -f ${paths.configFile}`,
+            '  echo \'{"ok":true,"autostartRemoved":false,"udevRuleRemoved":false,"cwaApiKeyWiped":true,"uiRestored":true,"nickelRestored":true,"fallback":true}\'',
+          ]
+        : [
+            `  rm -f ${paths.udevRule} ${paths.restoreFlag} ${paths.stopFile} ${paths.pidFile}`,
+            '  echo 0 > /sys/class/rtc/rtc0/wakealarm 2>/dev/null || true',
+            `  rm -f ${paths.configFile}`,
+            '  echo \'{"ok":true,"autostartRemoved":true,"udevRuleRemoved":true,"cwaApiKeyWiped":true,"uiRestored":false,"nickelRestored":false,"fallback":true}\'',
+          ];
+
     const restoreCmd = [
       'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"',
-      `if [ -x ${REMOTE_STANDALONE_BIN} ]; then`,
-      `  ${REMOTE_STANDALONE_BIN} --config ${REMOTE_STANDALONE_CONFIG} --restore --reason ${reason}${wipeConfig ? ' --wipe-config' : ''} --json`,
+      `if [ -x ${paths.binary} ]; then`,
+      `  ${paths.binary} --config ${paths.configFile} --restore --reason ${reason}${wipeConfig ? ' --wipe-config' : ''} --json`,
       'else',
-      `  rm -f ${REMOTE_STANDALONE_UDEV_RULE} ${REMOTE_STANDALONE_RESTORE_FLAG} ${REMOTE_STANDALONE_STOP_FILE} ${REMOTE_STANDALONE_PID_FILE}`,
-      '  echo 0 > /sys/class/rtc/rtc0/wakealarm 2>/dev/null || true',
-      wipeConfig
-        ? `  rm -f ${REMOTE_STANDALONE_CONFIG}`
-        : `  if [ -f ${REMOTE_STANDALONE_CONFIG} ]; then rm -f ${REMOTE_STANDALONE_CONFIG}; fi`,
-      '  echo \'{"ok":true,"udevRuleRemoved":true,"cwaApiKeyWiped":true,"nickelRestored":false,"fallback":true}\'',
+      ...fallbackLines,
       'fi',
     ].join('\n');
 
     const { stdout } = await ctx.execSsh(ctx.host, restoreCmd);
 
-    let autostartRemoved = true;
+    let autostartRemoved = paths.supportsAutostart;
     let apiKeyWiped = true;
     let hotRestored = true;
     let usedFallback = false;
@@ -1542,18 +1795,25 @@ export class StandaloneDeployService {
     try {
       const jsonLine = stdout.trim().slice(stdout.trim().indexOf('{'));
       const parsed = JSON.parse(jsonLine) as {
+        autostartRemoved?: boolean;
         udevRuleRemoved?: boolean;
         cwaApiKeyWiped?: boolean;
+        uiRestored?: boolean;
         nickelRestored?: boolean;
         fallback?: boolean;
       };
-      autostartRemoved = parsed.udevRuleRemoved ?? true;
+      autostartRemoved = parsed.autostartRemoved ?? parsed.udevRuleRemoved ?? paths.supportsAutostart;
       apiKeyWiped = parsed.cwaApiKeyWiped ?? true;
-      hotRestored = parsed.nickelRestored ?? true;
+      hotRestored = parsed.uiRestored ?? parsed.nickelRestored ?? true;
       usedFallback = parsed.fallback === true;
     } catch {
       // Non-JSON output still indicates command exited 0
     }
+
+    const message =
+      paths.platform === 'kindle'
+        ? `已透過 SSH 執行安全還原（${ctx.host}）：${wipeConfig ? '已刪除設定檔與金鑰' : '已抹除 CWA_API_KEY'}，Kindle 原生介面（lab126_gui）與 Wi-Fi 約 30–60 秒內自動恢復。`
+        : `已透過 SSH 執行安全還原（${ctx.host}）：已停用開機自啟、${wipeConfig ? '已刪除設定檔與金鑰' : '已抹除 CWA_API_KEY'}，Kobo 原生閱讀介面與 Wi-Fi 約 6–18 秒內自動恢復。`;
 
     return StandaloneRestoreResponseSchema.parse({
       ok: true,
@@ -1564,7 +1824,7 @@ export class StandaloneDeployService {
       apiKeyWiped,
       configDeleted: wipeConfig || usedFallback,
       hotRestored,
-      message: `已透過 SSH 執行安全還原（${ctx.host}）：已停用開機自啟、${wipeConfig ? '已刪除設定檔與金鑰' : '已抹除 CWA_API_KEY'}，Kobo 原生閱讀介面與 Wi-Fi 約 6–18 秒內自動恢復。`,
+      message,
       restoredAt: formatTaipeiIsoTimestamp(this.now()),
     });
   }

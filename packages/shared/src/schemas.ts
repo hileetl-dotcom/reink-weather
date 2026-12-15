@@ -763,6 +763,7 @@ export const EinkDeviceCapabilitiesSchema = z.object({
   warmthMax: z.number().int().nonnegative().optional(),
   canQueryStatus: z.boolean(),
   canStandaloneDeploy: z.boolean(),
+  canStandaloneAutostart: z.boolean(),
 });
 export type EinkDeviceCapabilities = z.infer<typeof EinkDeviceCapabilitiesSchema>;
 
@@ -1142,7 +1143,7 @@ export type StandaloneTrialReport = z.infer<typeof StandaloneTrialReportSchema>;
 /** POST /api/eink/devices/:id/standalone/preflight 請求 */
 export const StandalonePreflightRequestSchema = z.object({
   host: z.string().trim().min(1).optional(),
-  mode: StandaloneDeployModeSchema.default('trial'),
+  mode: StandaloneDeployModeSchema.default('production'),
   locationId: z.string().trim().min(1).optional(),
   customLocation: z
     .object({
@@ -1220,8 +1221,8 @@ export type StandaloneDeviceStateResponse = z.infer<typeof StandaloneDeviceState
 /** POST /api/eink/devices/:id/standalone/deploy 請求 */
 export const StandaloneDeployRequestSchema = z.object({
   host: z.string().trim().min(1).optional(),
-  /** 預設為防變磚安全試驗模式（trial）；確認穩定後再選 production */
-  mode: StandaloneDeployModeSchema.default('trial'),
+  /** 預設為安全常駐模式（production + installAutostart: false，重開即回原廠）；trial 為選用有界自動還原試驗模式 */
+  mode: StandaloneDeployModeSchema.default('production'),
   locationId: z.string().trim().min(1).optional(),
   customLocation: z
     .object({
@@ -1241,8 +1242,8 @@ export const StandaloneDeployRequestSchema = z.object({
   warmth: z.number().int().min(0).max(10).nullable().optional(),
   includeCwaApiKey: z.boolean().default(false),
   cwaApiKey: z.string().trim().optional(),
-  /** 僅於 production 模式生效；trial 模式強制為 false 以防止變磚 */
-  installAutostart: z.boolean().default(true),
+  /** 僅於 Kobo production 模式可選啟用（預設 false＝安全常駐、重開即回原廠）；trial 與 Kindle 硬性強制為 false */
+  installAutostart: z.boolean().default(false),
   /** 佈署完成後立即在裝置背景啟動（預設 true） */
   startImmediately: z.boolean().default(true),
   /** 立即啟動時是否先顯示 30 秒防誤觸緩衝頁（預設 false，直接進天氣；trial 預設 false 或可選開啟） */

@@ -13,6 +13,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
 import { createWeatherDatabase, type WeatherDatabase } from '../src/db/index.js';
 import {
+  REMOTE_KINDLE_STANDALONE_BIN,
+  REMOTE_KINDLE_STANDALONE_CONFIG,
+  REMOTE_KINDLE_STANDALONE_FONTS_DIR,
   REMOTE_STANDALONE_UDEV_RULE,
   STANDALONE_FONT_FILES,
   inspectArmv7ElfBinary,
@@ -78,6 +81,36 @@ function buildHealthyKoboProbeOutput(overrides: Record<string, string> = {}): st
     WPA_CONF_OK: '1',
     TOUCH_DEV_OK: '1',
     UDEV_DIR_WRITABLE: '1',
+    AUTOSTART_INSTALLED: '0',
+    STANDALONE_INSTALLED: '0',
+    STANDALONE_RUNNING: '0',
+    STANDALONE_PID: '',
+    PULL_RUNNING: '0',
+    TRIAL_REPORT_B64: '',
+    REINK_PROBE_END: '1',
+    ...overrides,
+  };
+  return Object.entries(kv)
+    .map(([k, v]) => `${k}=${v}`)
+    .join('\n');
+}
+
+function buildHealthyKindleProbeOutput(overrides: Record<string, string> = {}): string {
+  const kv: Record<string, string> = {
+    REINK_PROBE_BEGIN: '1',
+    UID_VAL: '0',
+    ARCH: 'armv7l',
+    FBINK_EXEC: '1',
+    FBINK_VER: 'FBInk 1.25.0 for Kindle (Image=Yes)',
+    ROOTFS_WRITABLE: '1',
+    ROOTFS_FREE_MB: '869',
+    ONBOARD_WRITABLE: '1',
+    ONBOARD_FREE_MB: '25000',
+    RTC_WAKE_OK: '1',
+    PM_MEM_OK: '1',
+    LIPC_OK: '1',
+    INITCTL_OK: '1',
+    KINDLE_USB_SENSE: '1',
     AUTOSTART_INSTALLED: '0',
     STANDALONE_INSTALLED: '0',
     STANDALONE_RUNNING: '0',
@@ -180,12 +213,18 @@ describe('Standalone Deploy Service & REST API (ADR-012 / SESSION-020)', () => {
     expect(badInfo.validArmv7Elf).toBe(false);
   });
 
-  it('rejects Standalone endpoints for Kindle devices that do not support Standalone', async () => {
-    const { app } = setupTestApp({
+  it('rejects Standalone endpoints for generic-pull devices that do not support Standalone', async () => {
+    const { app, db } = setupTestApp({
       sshHandler: async () => ({ stdout: '', stderr: '' }),
     });
+    const generic = db.einkDevices.create({
+      id: 'generic-eink',
+      name: 'Generic Pull Panel',
+      driver: 'generic-pull',
+      deviceProfileId: 'eink-6in-300',
+    });
 
-    const res = await app.request(`/api/eink/devices/${DEFAULT_EINK_KINDLE_DEVICE_ID}/standalone/preflight`, {
+    const res = await app.request(`/api/eink/devices/${generic.id}/standalone/preflight`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
@@ -463,5 +502,218 @@ describe('Standalone Deploy Service & REST API (ADR-012 / SESSION-020)', () => {
     expect(restored.apiKeyWiped).toBe(true);
     expect(restored.hotRestored).toBe(true);
     expect(db.einkDevices.getById(kobo.id)?.operationMode).toBe('push');
+  });
+
+  it('defaults Kobo production deploy to safe-persistent mode (installAutostart: false)', async () => {
+    const { app, kobo, calls } = setupTestApp({
+      sshHandler: async (_host, cmd) => {
+        if (cmd.includes('REINK_PROBE_BEGIN=1')) {
+          return { stdout: buildHealthyKoboProbeOutput(), stderr: '' };
+        }
+        if (cmd.includes('--check-config')) {
+          return {
+            stdout: JSON.stringify({ ok: true, version: '0.1.0', fontsOk: true, fontFaces: 2 }),
+            stderr: '',
+          };
+        }
+        return { stdout: 'OK', stderr: '' };
+      },
+    });
+
+    const res = await app.request(`/api/eink/devices/${kobo.id}/standalone/deploy`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(res.status).toBe(200);
+    const deployed = (await res.json()) as StandaloneDeployResponse;
+    expect(deployed.mode).toBe('production');
+    expect(deployed.autostartInstalled).toBe(false);
+    expect(calls.some((c) => c.cmd.includes('--install-autostart'))).toBe(false);
+    expect(calls.some((c) => c.cmd.includes('--uninstall-autostart'))).toBe(true);
+  });
+
+  it('passes Kindle dual-side preflight without calling fbink -e or Kobo-only checks', async () => {
+    const { app, calls } = setupTestApp({
+      sshHandler: async () => ({
+        stdout: buildHealthyKindleProbeOutput(),
+        stderr: '',
+      }),
+    });
+
+    const res = await app.request(
+      `/api/eink/devices/${DEFAULT_EINK_KINDLE_DEVICE_ID}/standalone/preflight`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host: 'kindle-usb', mode: 'production' }),
+      },
+    );
+    expect(res.status).toBe(200);
+    const report = (await res.json()) as StandalonePreflightResponse;
+    expect(report.ready).toBe(true);
+    expect(report.driver).toBe('kindle');
+    expect(report.summary.failCount).toBe(0);
+    expect(report.deviceInfo.fbinkImageSupport).toBe(true);
+
+    // Must never run fbink -e (segfault on PW5) or check Kobo-only subsystems
+    const probeCmd = calls[0]?.cmd ?? '';
+    expect(probeCmd).toContain('--help');
+    expect(probeCmd).not.toContain('fbink -e');
+    expect(probeCmd).toContain('/var/local');
+    expect(probeCmd).toContain('/mnt/us');
+    expect(probeCmd).toContain('lipc-get-prop');
+    expect(probeCmd).not.toContain('/dev/ntx_io');
+    expect(probeCmd).not.toContain('/etc/udev/rules.d');
+
+    const checkIds = report.checks.map((c) => c.id);
+    expect(checkIds).toContain('device-kindle-tools');
+    expect(checkIds).toContain('device-conflicts');
+    expect(checkIds).not.toContain('host-udev-templates');
+    expect(checkIds).not.toContain('device-wifi');
+    expect(checkIds).not.toContain('device-touch');
+    expect(checkIds).not.toContain('device-udev');
+  });
+
+  it('deploys Kindle Standalone to /var/local + /mnt/us, enforces no autostart, reads status & restores cleanly', async () => {
+    let uploadedConfigJson = '';
+
+    const { app, db, calls } = setupTestApp({
+      serverCwaApiKey: 'CWA-KINDLE-SECRET-9999',
+      sshHandler: async (_host, cmd, opts) => {
+        if (cmd.includes('REINK_PROBE_BEGIN=1')) {
+          return { stdout: buildHealthyKindleProbeOutput(), stderr: '' };
+        }
+        if (cmd.includes(`${REMOTE_KINDLE_STANDALONE_CONFIG}.tmp`) && opts?.stdin) {
+          uploadedConfigJson = opts.stdin.toString('utf8');
+          return { stdout: 'OK', stderr: '' };
+        }
+        if (cmd.includes('--check-config')) {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              platform: 'kindle',
+              supportsAutostart: false,
+              version: '0.1.0',
+              fontsOk: true,
+              fontFaces: 2,
+            }),
+            stderr: '',
+          };
+        }
+        if (cmd.includes('REINK_STATUS_BEGIN=1')) {
+          const cfgB64 = Buffer.from(uploadedConfigJson).toString('base64');
+          const logsB64 = Buffer.from('[2026-12-15] KINDLE CYCLE=1 OK\n').toString('base64');
+          return {
+            stdout: [
+              'REINK_STATUS_BEGIN=1',
+              'INSTALLED=1',
+              'RUNNING=1',
+              'PID=8765',
+              'AUTOSTART=0',
+              'HAS_CONFIG=1',
+              `CONFIG_B64=${cfgB64}`,
+              'TRIAL_REPORT_B64=',
+              `LOGS_B64=${logsB64}`,
+              'REINK_STATUS_END=1',
+            ].join('\n'),
+            stderr: '',
+          };
+        }
+        if (cmd.includes('--restore')) {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              platform: 'kindle',
+              autostartRemoved: false,
+              udevRuleRemoved: false,
+              cwaApiKeyWiped: true,
+              uiRestored: true,
+              nickelRestored: true,
+            }),
+            stderr: '',
+          };
+        }
+        return { stdout: 'OK', stderr: '' };
+      },
+    });
+
+    // 1. Deploy Kindle even when client attempts installAutostart: true & showBootGuardOnStart: true
+    const deployRes = await app.request(
+      `/api/eink/devices/${DEFAULT_EINK_KINDLE_DEVICE_ID}/standalone/deploy`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          host: 'kindle-usb',
+          mode: 'production',
+          includeCwaApiKey: true,
+          installAutostart: true, // MUST be hard-forced to false on Kindle!
+          showBootGuardOnStart: true, // MUST be suppressed on Kindle!
+          refreshIntervalSeconds: 1800,
+        }),
+      },
+    );
+    expect(deployRes.status).toBe(200);
+    const deployed = (await deployRes.json()) as StandaloneDeployResponse;
+    expect(deployed.driver).toBe('kindle');
+    expect(deployed.mode).toBe('production');
+    expect(deployed.autostartInstalled).toBe(false);
+    expect(deployed.cwaEnabled).toBe(true);
+    expect(deployed.started).toBe(true);
+
+    // Ensure binary & config uploaded to /var/local/reink-weather, never touched rootfs udev
+    expect(calls.some((c) => c.cmd.includes(REMOTE_KINDLE_STANDALONE_BIN))).toBe(true);
+    expect(calls.some((c) => c.cmd.includes(REMOTE_KINDLE_STANDALONE_FONTS_DIR))).toBe(true);
+    expect(calls.some((c) => c.cmd.includes('--install-autostart'))).toBe(false);
+    expect(calls.some((c) => c.cmd.includes('--uninstall-autostart'))).toBe(false);
+    const launchCall = calls.find((c) => c.cmd.includes('STANDALONE_STARTED'));
+    expect(launchCall?.cmd).not.toContain('--cold-boot');
+
+    // Verify generated config.json matches Kindle schema with sync hook
+    const parsedCfg = JSON.parse(uploadedConfigJson) as {
+      device: { platform: string; fontPaths: string[]; ntxIoBin?: string };
+      bootGuard: { restoreFlagPath: string };
+      sync: { reloadOnConfigChange: boolean };
+    };
+    expect(parsedCfg.device.platform).toBe('kindle');
+    expect(parsedCfg.device.ntxIoBin).toBeUndefined();
+    expect(parsedCfg.device.fontPaths[0]).toContain('/var/local/reink-weather/fonts/');
+    expect(parsedCfg.bootGuard.restoreFlagPath).toBe('/mnt/us/reink-weather/reink-restore');
+    expect(parsedCfg.sync.reloadOnConfigChange).toBe(true);
+    expect(db.einkDevices.getById(DEFAULT_EINK_KINDLE_DEVICE_ID)?.operationMode).toBe('standalone');
+
+    // 2. Status never leaks API key and returns Kindle binary path
+    const statusRes = await app.request(
+      `/api/eink/devices/${DEFAULT_EINK_KINDLE_DEVICE_ID}/standalone/status?host=kindle-usb`,
+    );
+    expect(statusRes.status).toBe(200);
+    const statusText = await statusRes.text();
+    expect(statusText).not.toContain('CWA-KINDLE-SECRET-9999');
+    const status = JSON.parse(statusText) as StandaloneDeviceStateResponse;
+    expect(status.driver).toBe('kindle');
+    expect(status.binaryPath).toBe(REMOTE_KINDLE_STANDALONE_BIN);
+    expect(status.autostartInstalled).toBe(false);
+    expect(status.hasCwaApiKey).toBe(true);
+    expect(status.running).toBe(true);
+    expect(status.pid).toBe(8765);
+
+    // 3. Safe restore
+    const restoreRes = await app.request(
+      `/api/eink/devices/${DEFAULT_EINK_KINDLE_DEVICE_ID}/standalone/restore`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host: 'kindle-usb', wipeConfig: false }),
+      },
+    );
+    expect(restoreRes.status).toBe(200);
+    const restored = (await restoreRes.json()) as StandaloneRestoreResponse;
+    expect(restored.driver).toBe('kindle');
+    expect(restored.autostartRemoved).toBe(false);
+    expect(restored.apiKeyWiped).toBe(true);
+    expect(restored.hotRestored).toBe(true);
+    expect(restored.message).toContain('lab126_gui');
+    expect(db.einkDevices.getById(DEFAULT_EINK_KINDLE_DEVICE_ID)?.operationMode).toBe('push');
   });
 });

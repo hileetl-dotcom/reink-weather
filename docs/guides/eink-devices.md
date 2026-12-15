@@ -2,7 +2,7 @@
 
 本文件說明 `reink-weather` 如何管理多品牌電子紙顯示器（ADR-011），以及當你想支援新機型或自訂解析度時，**如何自行新增裝置描述與驅動**。
 
-> 若想讓 Kobo 脫離伺服器完全獨立運作，請直接參閱 [Kobo Standalone 無伺服器指南](./standalone-kobo.md)。
+> 若想讓 Kobo 或 Kindle 脫離伺服器完全獨立運作，請直接參閱 [Kobo / Kindle Standalone 無伺服器指南](./standalone-kobo.md)。
 
 ---
 
@@ -27,8 +27,8 @@
 
 | 驅動類型 (`driver`) | SSH 控制／推圖 | 無線 RTC Pull | 前光／色溫 | 恢復原廠介面 | 獨立無伺服器 (Standalone) |
 | --- | :---: | :---: | :---: | :---: | :---: |
-| `kindle` | ✅ | ✅ | 前光 `0–24` | 還原框架 | — |
-| `kobo` | ✅ | ✅ | 前光 `0–100` + 色溫 `0–10` | **6 秒免重開機熱恢復** | ✅（詳見 [Standalone 指南](./standalone-kobo.md)） |
+| `kindle` | ✅ | ✅ | 前光 `0–24` | 還原框架（30–60 秒） | ✅ 安全常駐（零改動系統、重開即回原廠，詳見 [Standalone 指南](./standalone-kobo.md)） |
+| `kobo` | ✅ | ✅ | 前光 `0–100` + 色溫 `0–10` | **6 秒免重開機熱恢復** | ✅ 安全常駐＋選配 `udev` 自啟（詳見 [Standalone 指南](./standalone-kobo.md)） |
 | `generic-pull` | — | 專屬 URL 拉圖 | — | — | — |
 
 ### SSH 連線與主機設定（Kindle / Kobo）
@@ -112,7 +112,7 @@
 
 1. **宣告驅動類型與能力旗標（`packages/shared`）**：
    - 在 `packages/shared/src/schemas.ts` 的 `EINK_DEVICE_DRIVERS` 加入新驅動名稱。
-   - 在 `packages/shared/src/eink-profiles.ts` 的 `getDefaultProfileForDriver()` 與 `getEinkDriverCapabilities()` 設定預設規格與支援能力（如 `canPush`、`canPullDeploy`、`canHotRestore`、`canFrontlight`、`canWarmth`、`canStandaloneDeploy`）。
+   - 在 `packages/shared/src/eink-profiles.ts` 的 `getDefaultProfileForDriver()` 與 `getEinkDriverCapabilities()` 設定預設規格與支援能力（如 `canPush`、`canPullDeploy`、`canHotRestore`、`canFrontlight`、`canWarmth`、`canStandaloneDeploy`、`canStandaloneAutostart`）。
    - MUI 後台（`apps/web/src/views/EinkDevicesView.tsx`）會完全依據 `capabilities` 自動隱藏或呈現對應控制按鈕與亮度滑桿。
 
 2. **實作 `EinkDeviceDriver` 介面（`apps/api/src/services/eink/`）**：
@@ -131,6 +131,6 @@
 
 ## 4. 相關文件
 
-- [Kobo Standalone 無伺服器獨立運作指南](./standalone-kobo.md)
+- [Kobo / Kindle Standalone 無伺服器獨立運作指南](./standalone-kobo.md)
 - [部署指引、環境變數與 API 端點參考](./deployment-and-reference.md)
 - [系統設計決策與 ADR（含 ADR-011）](../00-discussion-draft.md)

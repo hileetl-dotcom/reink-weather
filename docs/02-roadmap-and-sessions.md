@@ -1,6 +1,6 @@
 # 階段里程碑與多 Session 分工規劃
 
-> 狀態：`v1.13`  
+> 狀態：`v1.14`  
 > 最後更新：2026-12-15
 
 ---
@@ -178,8 +178,12 @@
   - 重構 `devices/eink-standalone`：抽出 `PlatformBackend` 抽象層（`src/platform.rs`、`src/kindle.rs`），讓 Kobo 與 Kindle 共用同一支 `3.1 MB` 靜態 ARMv7 執行檔，補齊 Kindle `lipc` Wi-Fi／電量／前光暖光、`initctl` `lab126_gui` 啟停、FBInk `-a -W GC16` 且避開 `fbink -e` Segfault；同時新增 `SIGHUP` 非終止熱重載與 `ConfigReloadWatcher`（預留未來「插 USB 喚醒 → 後台同步預設地點與行程 `schedule.json` → 拔線回休眠」架構鉤子）。
   - 驗證：Rust 測試 **37/37** 通過、零警告交叉編譯統一 ARMv7 `3.1 MB` 執行檔、`pnpm typecheck` 通過，並於實體 PW5 完成 5 項實機驗證（`--check-config`、`--install-autostart` 拒絕、`--once` 電量與算圖、`--daemon` USB 喚醒 `SIGHUP` 換區熱重載與 `--restore` 抹除金鑰），詳見 `docs/handoff/SESSION-021-standalone-kindle-rust-platform.md`。
 
-### Session 022（下一步）：Kindle Standalone 一鍵佈署整合與安全常駐預設模型
-- **目標**：將後端 `StandaloneDeployService`、CLI（`scripts/standalone.mjs`）與 MUI `EinkStandalonePanel` 延伸支援 Kindle（`/var/local/reink-weather` + `/mnt/us/reink-weather`），導入 `canStandaloneAutostart` 能力旗標並將「安全常駐（`installAutostart: false`，重開即回原廠）」設為雙平台預設，最後於實體 PW5 完成純電池 RTC `mem` 深度休眠刷屏＋插電喚醒＋安全還原端到端驗收。
+### Session 022（已完成）：Kindle Standalone 一鍵佈署整合、安全常駐預設模型與 PW5 實機驗收
+- **產出**：
+  - **`@weather/shared` 能力旗標與安全預設模型**：在 `EinkDeviceCapabilitiesSchema` 新增 `canStandaloneAutostart`（`kobo: true`、`kindle: false`、`generic-pull: false`），正式開啟 `kindle` 驅動 `canStandaloneDeploy: true`；將 `StandaloneDeployRequestSchema` 與 `StandalonePreflightRequestSchema` 預設升級為**安全常駐模式（`mode: 'production', installAutostart: false`，重開即 100% 回原廠介面）**。
+  - **雙平台 `StandaloneDeployService`（`apps/api`）**：抽出 `getStandaloneRemotePaths(driver)`（Kobo `/usr/local/reink-weather` + `/mnt/onboard/.adds/reink-weather`；Kindle `/var/local/reink-weather` + `/mnt/us/reink-weather`）；實作 Kindle 專屬雙端 Preflight（`fbink --help` 確認 `Image=Yes` 且**嚴禁 `fbink -e`**、`/var/local` 與 `/mnt/us` 空間、`lipc-get-prop`/`initctl` 與衝突行程，略過 Kobo 專屬檢核與 `udev` 範本；修復 BusyBox `ash` `$((` 語法相容與 `FBInk 1.25.0` 版本行解析）；`config.json` 顯式寫入 `device.platform` 與 `sync.reloadOnConfigChange: true`；後端硬性強制 Kindle 不安裝開機自啟；補齊 Kindle 整合測試與雙平台 `restore`。
+  - **CLI（`scripts/standalone.mjs`）與 MUI 後台（`apps/web`）**：CLI 新增 `--driver kobo|kindle`（含 `--profile`/`--host` 自動推斷）與 `--autostart`（僅 Kobo 進階選項，對 Kindle 明確拒絕）；MUI `EinkStandalonePanel` 全面支援 Kindle 與 Kobo，預設安全常駐（Kindle 隱藏 Kobo 專屬 `udev`／30 秒緩衝設定並顯示安全常駐說明；Kobo 僅於勾選進階 `udev` 且未通過試驗時顯示二次確認警語），保留可選「安全試驗模式」。
+  - **驗證與實體 PW5 全閉環驗收**：全倉 TS 測試 **188/188**、Rust 測試 **37/37**、`pnpm typecheck`、`pnpm build` 全部通過；實體 **Kindle Paperwhite 5（FW 5.19.2 via `kindle-usb`）** 完整端到端驗收通過：雙端 Preflight **11/11 全綠** → 一鍵佈署至 `/var/local/reink-weather` ＋遠端 `--check-config` 通過 → 第 1 輪 `FBInk -a -W GC16` 全刷 `179ms`（峰值記憶體 `23.4 MiB`） → **拔線純電池 RTC `mem` 深度休眠 `RTC_WAKE rc=0 slept=60s remaining=0s usb=false`（誤差 0 秒）、`lipc wirelessEnable` 冷重連 `7s`、`FBInk` 全刷 `153ms`** → **插回 USB 立即喚醒（`usb=true`、Wi-Fi `7s` 恢復）** → SHA256 去重免重傳驗證 → `standalone:restore` 原子抹除金鑰並恢復 `lab126_gui`，詳見 `docs/handoff/SESSION-022-standalone-kindle-deploy-and-safe-resident.md`。
 
 ### Session 023+（發佈分發、USB 行程同步與選配擴充）
 - **Standalone USB 喚醒同步行程（Schedule Sync）**：基於 Session 021 預留之 `SIGHUP`、`ConfigReloadWatcher` 與獨立 `schedule.json`（`ScheduleSyncSnapshot`），實作 Rust 離線行程地點解析器＋後端 `POST /api/eink/devices/:id/standalone/sync-schedule`＋MUI「同步最新地點與行程」按鈕。
@@ -190,4 +194,4 @@
 - **Docker 映像與 Compose 部署**：
   - 提供官方 Docker Image（`ghcr.io`）與 `docker-compose.yml`（內建 Node 24、SQLite Volume 掛載與 `fonts-noto-cjk` 中文字型），降低 NAS／樹莓派 24/7 常駐部署門檻。
 - **選擇性功能擴充與清理**：
-  - 6 吋機選配大字模式、Kindle Standalone 延伸支援、Google Calendar 整合（維持低優先 opt-in）、清理舊版 `KindleDisplayView.tsx`。
+  - 6 吋機選配大字模式、Google Calendar 整合（維持低優先 opt-in）、清理舊版 `KindleDisplayView.tsx`。

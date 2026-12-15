@@ -29,6 +29,8 @@ import {
   NormalizedForecastSlotSchema,
   ProviderConfigSchema,
   ScheduleEventSchema,
+  StandaloneDeployRequestSchema,
+  StandalonePreflightRequestSchema,
   SynthesizedForecastResponseSchema,
   TAIWAN_COUNTIES,
   TAIWAN_LOCATIONS,
@@ -488,6 +490,8 @@ describe('@weather/shared - Zod schemas', () => {
       canHotRestore: false,
       frontlightMax: 24,
       canWarmth: false,
+      canStandaloneDeploy: true,
+      canStandaloneAutostart: false,
     });
 
     const koboCaps = EinkDeviceCapabilitiesSchema.parse(getEinkDriverCapabilities('kobo'));
@@ -500,6 +504,8 @@ describe('@weather/shared - Zod schemas', () => {
       canWarmth: true,
       warmthMin: 0,
       warmthMax: 10,
+      canStandaloneDeploy: true,
+      canStandaloneAutostart: true,
     });
 
     const genericCaps = EinkDeviceCapabilitiesSchema.parse(
@@ -511,6 +517,8 @@ describe('@weather/shared - Zod schemas', () => {
       canPullDeploy: false,
       canKiosk: false,
       canFrontlight: false,
+      canStandaloneDeploy: false,
+      canStandaloneAutostart: false,
     });
 
     expect(getDefaultProfileForDriver('kindle')).toBe('kindle-pw5');
@@ -577,5 +585,12 @@ describe('@weather/shared - Zod schemas', () => {
       mode: 'normal',
     });
     expect(koboStatus.warmth).toBe(9);
+
+    const defaultPreflight = StandalonePreflightRequestSchema.parse({});
+    expect(defaultPreflight.mode).toBe('production');
+
+    const defaultDeploy = StandaloneDeployRequestSchema.parse({});
+    expect(defaultDeploy.mode).toBe('production');
+    expect(defaultDeploy.installAutostart).toBe(false);
   });
 });

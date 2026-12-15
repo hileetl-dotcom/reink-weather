@@ -51,44 +51,46 @@ function parseCliArgs(argv) {
 }
 
 function printUsage() {
-  console.log(`Kobo Standalone 無伺服器獨立運作模式 一鍵佈署與環境檢測工具（ADR-012）
+  console.log(`Kobo / Kindle Standalone 無伺服器獨立運作模式 一鍵佈署與環境檢測工具（ADR-012）
 
 用法:
   node scripts/standalone.mjs <command> [options]
   pnpm standalone:<preflight|deploy|status|restore|build> -- [options]
 
 指令:
-  preflight  執行雙端環境檢測（Host 執行檔/字型/設定 + Kobo SSH/ARMv7/FBInk Image=Yes/空間/RTC/Wi-Fi/觸控/udev）
-  deploy     一鍵佈署 Standalone（預設採「安全試驗模式 trial」，不裝開機自啟且必定自動還原防變磚）
-  status     查詢 Kobo 端 Standalone 安裝、運行、自啟、最近試驗報告與日誌
-  restore    安全還原 Kobo 原生閱讀介面（停用 udev 自啟、抹除 CWA_API_KEY 並 6 秒熱恢復）
-  build      交叉編譯 ARMv7 靜態執行檔（${ARMV7_TARGET}，免 Docker）
+  preflight  執行雙端環境檢測（Host 執行檔/字型/設定 + 裝置 SSH/ARMv7/FBInk Image=Yes/空間/RTC 等）
+  deploy     一鍵佈署 Standalone（預設採「安全常駐模式」：不安裝開機自啟，重開機即 100% 回原廠介面）
+  status     查詢裝置端 Standalone 安裝、運行、自啟、最近試驗報告與日誌
+  restore    安全還原原廠閱讀介面（停用自啟、抹除 CWA_API_KEY 並恢復原生介面）
+  build      交叉編譯統一 ARMv7 靜態執行檔（${ARMV7_TARGET}，Kobo / Kindle 共用，免 Docker）
 
 常用選項:
-  --host <ssh-host>          SSH 主機名稱（預設: kobo，或 KOBO_SSH_HOST）
-  --mode <trial|production>  佈署模式：trial（預設，防變磚試驗）| production（正式常駐）
+  --driver <kobo|kindle>     目標裝置平台（省略時依 --profile 或 --host 前綴自動推斷，預設 kobo）
+  --host <ssh-host>          SSH 主機名稱（Kobo 預設 kobo；Kindle 預設 kindle-usb）
+  --mode <production|trial>  佈署模式：production（預設，安全常駐）| trial（2 輪自動還原驗測）
   --location <id>            台灣縣市／鄉鎮代碼（例: tw-taipei-daan；未填時預設 tw-taipei-daan）
   --lat <n> --lon <n>        自訂經緯度（海外／非台灣地區，搭配 --name <名稱>）
   --name <label>             自訂地區顯示名稱
-  --profile <id>             裝置規格（預設: kobo-clara-2e；另支援 kobo-libra-2 等）
+  --profile <id>             裝置規格（Kobo 預設 kobo-clara-2e；Kindle 預設 kindle-pw5）
   --orientation <mode>       landscape-right（預設）| landscape-left | portrait
   --hours <n>                預報小時數（預設: 24）
-  --interval <secs>          正式模式更新間隔秒數（預設: 1800）
+  --interval <secs>          常駐模式更新間隔秒數（預設: 1800）
   --no-night-sleep           停用夜間長休眠（預設啟用 23:00–07:00）
-  --frontlight <0-100>       前光亮度（預設: 0）
-  --warmth <0-10>            色溫（選填，0 暖黃～10 冷白）
+  --frontlight <0-100>       前光亮度（Kobo 0–100、Kindle 0–24；預設: 0）
+  --warmth <0-10>            色溫（選填，僅 Kobo 支援，0 暖黃～10 冷白）
   --include-cwa-key          將 .env 的 CWA_API_KEY 寫入裝置（預設不寫入，採零金鑰純 Open-Meteo）
   --cwa-key <key>            顯式指定 CWA_API_KEY（自動啟用寫入）
-  --no-autostart             正式模式不安裝 udev 開機自啟
+  --autostart                （僅 Kobo 進階選項）安裝非侵入式 udev 冷開機自動接管（含 30 秒緩衝頁）
+  --no-autostart             明確停用開機自啟（安全常駐預設行為）
   --no-start                 僅上傳檔案與驗證，不立即接管螢幕啟動
-  --cold-boot                立即啟動時先顯示 30 秒長按緩衝頁
+  --cold-boot                （僅 Kobo）立即啟動時先顯示 30 秒長按緩衝頁
   --trial-cycles <n>         安全試驗模式輪數上限（預設: 2 輪）
   --trial-minutes <n>        安全試驗模式最長牆上時間分鐘數（預設: 10 分鐘，含休眠時間）
   --trial-interval <secs>    安全試驗模式輪間休眠秒數（預設: 30 秒）
   --build                    若缺少 ARMv7 執行檔，自動執行 Rust 交叉編譯
   --binary <path>            指定自訂 ARMv7 執行檔路徑
-  --fbink <path>             裝置端 FBInk 路徑（預設: /usr/bin/fbink）
-  --touch-device <path>      觸控節點路徑（預設: /dev/input/event1）
+  --fbink <path>             裝置端 FBInk 路徑（Kobo 預設 /usr/bin/fbink；Kindle 預設 /var/local/kmc/kindlehf/bin/fbink）
+  --touch-device <path>      （僅 Kobo）觸控節點路徑（預設: /dev/input/event1）
   --skip-preflight           進階除錯用：略過環境檢測強制佈署
   --wipe-config              restore 時連同 config.json 整個刪除
   --json                     以結構化 JSON 輸出結果
@@ -220,8 +222,30 @@ function parseCustomLocation(flags) {
   return { name, lat, lon };
 }
 
+function resolveDriver(flags) {
+  if (typeof flags.driver === 'string' && flags.driver.trim() !== '') {
+    const raw = flags.driver.trim().toLowerCase();
+    if (raw === 'kobo' || raw === 'kindle') {
+      return raw;
+    }
+    throw new Error(`--driver 僅支援 kobo 或 kindle，收到：${flags.driver}`);
+  }
+  if (typeof flags.profile === 'string') {
+    const p = flags.profile.trim().toLowerCase();
+    if (p.startsWith('kindle')) return 'kindle';
+    if (p.startsWith('kobo')) return 'kobo';
+  }
+  if (typeof flags.host === 'string') {
+    const h = flags.host.trim().toLowerCase();
+    if (h === 'kindle' || h.startsWith('kindle-') || h.startsWith('kindle_')) return 'kindle';
+    if (h === 'kobo' || h.startsWith('kobo-') || h.startsWith('kobo_')) return 'kobo';
+  }
+  return 'kobo';
+}
+
 function printPreflightReport(report) {
-  console.log(`\n=== Standalone 雙端環境檢測（${report.host}｜模式：${report.mode}）===`);
+  const platformLabel = report.driver === 'kindle' ? 'Kindle' : 'Kobo';
+  console.log(`\n=== Standalone 雙端環境檢測（${platformLabel} · ${report.host}｜模式：${report.mode}）===`);
   const badge = {
     pass: 'PASS',
     warn: 'WARN',
@@ -230,7 +254,7 @@ function printPreflightReport(report) {
   for (const scope of ['host', 'device']) {
     const items = report.checks.filter((c) => c.scope === scope);
     if (items.length === 0) continue;
-    console.log(`\n[${scope === 'host' ? '本機端 Host' : '裝置端 Kobo'}]`);
+    console.log(`\n[${scope === 'host' ? '本機端 Host' : `裝置端 ${platformLabel}`}]`);
     for (const item of items) {
       console.log(`  [${badge[item.status]}] ${item.label}: ${item.detail}`);
       if (item.remediation) {
@@ -259,17 +283,33 @@ async function main() {
   }
 
   const { einkMod, sharedMod } = await loadWorkspaceModules();
-  const { StandaloneDeployService, resolveStandaloneAssetPaths } = einkMod;
-  const { findTaiwanLocationById } = sharedMod;
+  const { StandaloneDeployService, getStandaloneRemotePaths, resolveStandaloneAssetPaths } = einkMod;
+  const { findTaiwanLocationById, getDefaultProfileForDriver } = sharedMod;
 
-  const host = String(flags.host ?? process.env.KOBO_SSH_HOST ?? 'kobo').trim();
-  const profileId = String(flags.profile ?? 'kobo-clara-2e').trim();
+  const driver = resolveDriver(flags);
+  const platformPaths = getStandaloneRemotePaths(driver);
+  const defaultHost =
+    driver === 'kindle'
+      ? (process.env.KINDLE_SSH_HOST ?? 'kindle-usb')
+      : (process.env.KOBO_SSH_HOST ?? 'kobo');
+  const host = String(flags.host ?? defaultHost).trim();
+  const profileId = String(flags.profile ?? getDefaultProfileForDriver(driver)).trim();
   const orientation = String(flags.orientation ?? 'landscape-right').trim();
-  const fbinkBin = String(flags.fbink ?? '/usr/bin/fbink').trim();
-  const mode = String(flags.mode ?? 'trial').trim();
+  const fbinkBin = String(flags.fbink ?? platformPaths.defaultFbinkBin).trim();
+  const mode = String(flags.mode ?? 'production').trim();
   if (mode !== 'trial' && mode !== 'production') {
-    throw new Error(`--mode 僅支援 trial 或 production，收到：${mode}`);
+    throw new Error(`--mode 僅支援 production 或 trial，收到：${mode}`);
   }
+  if (flags.autostart === true && !platformPaths.supportsAutostart) {
+    throw new Error(
+      'Kindle 採「安全常駐模式」（零改動唯讀 rootfs、重開機即 100% 回原廠介面），不支援 --autostart。請移除 --autostart 後重試。',
+    );
+  }
+  const installAutostart =
+    platformPaths.supportsAutostart &&
+    mode === 'production' &&
+    flags.autostart === true &&
+    flags['no-autostart'] !== true;
 
   const assetOverrides = {
     repoRoot: REPO_ROOT,
@@ -291,16 +331,16 @@ async function main() {
 
   const nowIso = new Date().toISOString();
   const device = {
-    id: `cli-${host}`,
-    name: `Kobo (${host})`,
-    driver: 'kobo',
+    id: `cli-${driver}-${host}`,
+    name: `${platformPaths.displayName} (${host})`,
+    driver,
     deviceProfileId: profileId,
     sshHost: host,
     fbinkBin,
     orientation,
     hours: parseNumberFlag(flags, 'hours') ?? 24,
     frontlight: parseNumberFlag(flags, 'frontlight') ?? 0,
-    ...(parseNumberFlag(flags, 'warmth') !== undefined
+    ...(driver === 'kobo' && parseNumberFlag(flags, 'warmth') !== undefined
       ? { warmth: parseNumberFlag(flags, 'warmth') }
       : {}),
     operationMode: 'standalone',
@@ -354,7 +394,7 @@ async function main() {
         customLocation,
         includeCwaApiKey,
         cwaApiKey: explicitCwaKey,
-        installAutostart: mode === 'production' && flags['no-autostart'] !== true,
+        installAutostart,
         touchDevice,
       });
       if (jsonOutput) {
@@ -373,10 +413,14 @@ async function main() {
       if (jsonOutput) {
         console.log(JSON.stringify(state, null, 2));
       } else {
-        console.log(`=== Standalone 裝置狀態（${state.host}）===`);
+        console.log(`=== Standalone 裝置狀態（${platformPaths.displayName} · ${state.host}）===`);
         console.log(`  執行檔安裝：${state.installed ? '已安裝' : '未安裝'} (${state.binaryPath})`);
         console.log(`  背景執行中：${state.running ? `是 (PID=${state.pid ?? '?'})` : '否'}`);
-        console.log(`  udev 自啟： ${state.autostartInstalled ? '已啟用' : '未啟用'}`);
+        if (platformPaths.supportsAutostart) {
+          console.log(`  udev 自啟： ${state.autostartInstalled ? '已啟用' : '未啟用（安全常駐）'}`);
+        } else {
+          console.log('  運作安全層：安全常駐（零改動系統・重開機即 100% 回原廠介面）');
+        }
         console.log(
           `  設定檔狀態：${state.hasConfig ? `已存在（地區：${state.configuredLocationName ?? '未知'}，方向：${state.configuredOrientation ?? '未知'}，CWA 金鑰：${state.hasCwaApiKey ? '已寫入' : '無 / 零金鑰'}）` : '無'}`,
         );
@@ -412,14 +456,14 @@ async function main() {
         refreshIntervalSeconds: parseNumberFlag(flags, 'interval') ?? 1800,
         nightSleepEnabled: flags['no-night-sleep'] !== true,
         frontlight: parseNumberFlag(flags, 'frontlight') ?? 0,
-        ...(parseNumberFlag(flags, 'warmth') !== undefined
+        ...(driver === 'kobo' && parseNumberFlag(flags, 'warmth') !== undefined
           ? { warmth: parseNumberFlag(flags, 'warmth') }
           : {}),
         includeCwaApiKey,
         cwaApiKey: explicitCwaKey,
-        installAutostart: mode === 'production' && flags['no-autostart'] !== true,
+        installAutostart,
         startImmediately: flags['no-start'] !== true,
-        showBootGuardOnStart: flags['cold-boot'] === true,
+        showBootGuardOnStart: platformPaths.supportsAutostart && flags['cold-boot'] === true,
         trialMaxCycles: trialCycles,
         trialMaxDurationSeconds: Math.round(trialMinutes * 60),
         trialIntervalSeconds: trialInterval,
@@ -433,14 +477,18 @@ async function main() {
         if (res.preflight) {
           printPreflightReport(res.preflight);
         }
-        console.log(`\n=== 佈署步驟摘要（模式：${res.mode}）===`);
+        console.log(`\n=== 佈署步驟摘要（${platformPaths.displayName}｜模式：${res.mode}）===`);
         for (const step of res.steps) {
           console.log(`  [${step.status === 'ok' ? 'OK' : 'SKIP'}] ${step.label}: ${step.detail}`);
         }
         console.log(`\n${res.message}`);
         if (res.mode === 'trial') {
           console.log(
-            `提示：試驗結束並自動恢復原廠介面後，執行 "pnpm standalone:status -- --host ${host}" 檢視試驗結果；確認通過後再以 "--mode production" 正式佈署。`,
+            `提示：試驗結束並自動恢復原廠介面後，執行 "pnpm standalone:status -- --driver ${driver} --host ${host}" 檢視試驗結果。`,
+          );
+        } else if (!res.autostartInstalled) {
+          console.log(
+            `提示：需要退出還原時，可插上 USB 約 10 秒後執行 "pnpm standalone:restore -- --driver ${driver} --host ${host}"，或長按電源鍵重開機直接回原廠介面。`,
           );
         }
       }

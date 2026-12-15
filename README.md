@@ -11,7 +11,7 @@
 
 **reink-weather** 是一套以「**生活節奏**」與「**除役電子紙裝置再利用**」為核心理念打造的 API-first 氣象綜合預報系統。
 
-它整合多個氣象資料來源、依你的日常作息與行程自動切換關注地點與時段，並將預報渲染為高對比灰階電子紙看板——既可由家用主機／樹莓派集中控管多台 Kindle 與 Kobo，也支援 **Kobo Standalone 無伺服器獨立運作模式**，讓閒置閱讀器零負擔重獲新生。
+它整合多個氣象資料來源、依你的日常作息與行程自動切換關注地點與時段，並將預報渲染為高對比灰階電子紙看板——既可由家用主機／樹莓派集中控管多台 Kindle 與 Kobo，也支援 **Kobo & Kindle Standalone 無伺服器獨立運作模式**，讓閒置閱讀器零負擔重獲新生。
 
 <p align="center">
   <img src="./docs/assets/kindle-preview.png" alt="reink-weather 電子紙天氣看板預覽（示範資料）" width="760" />
@@ -32,7 +32,7 @@
 - **多品牌電子紙與三種運作模式（ADR-011 & ADR-012）**
   - **多解析度向量渲染**：純向量 SVG 搭配 `@resvg/resvg-js`（或裝置端純 Rust `resvg`）輸出高對比 8-bit 灰階 PNG，內建 `kindle-pw5`、`kobo-clara-2e`、`kobo-libra-2`、通用 6"/8" 規格與自訂尺寸（`400–3000 px`），自動支援橫／直式旋轉。
   - **實機驗證多品牌支援**：支援 **Kindle**（Paperwhite 5 實機驗證）、**Kobo**（Clara 2E 實機驗證，含前光＋ComfortLight 色溫與 **6 秒無重開機熱恢復**）及**通用純網址裝置**（`generic-pull`）。
-  - **Kobo Standalone 無伺服器模式**：單一 `~3.1 MB` 靜態 Rust ARMv7 執行檔（免 Docker 交叉編譯），不需常駐伺服器、僅連 Wi-Fi 即可獨立抓預報、本機渲染與純電池 RTC 深度休眠；內建**雙端環境檢測**、**防變磚安全試驗模式（自動還原）**、**冷開機 30 秒抗幽靈觸控長按緩衝頁**與一鍵還原抹除金鑰。
+  - **Kobo & Kindle Standalone 無伺服器模式**：雙品牌共用單一 `~3.1 MB` 靜態 Rust ARMv7 執行檔（免 Docker 交叉編譯），不需常駐伺服器、僅連 Wi-Fi 即可獨立抓預報、本機渲染與純電池 RTC 深度休眠；預設採**安全常駐模式（重開機即 100% 回原廠介面，零改動 Kindle 唯讀系統）**，並內建**雙端環境檢測**、可選**安全試驗模式（2 輪自動還原）**、Kobo 進階冷開機 30 秒抗幽靈觸控緩衝頁與一鍵還原抹除金鑰。
 - **API-first 與 MUI 管理後台**
   - Hono REST API + Node.js 原生 `node:sqlite`（WAL 模式、SD 卡友善低頻維護，零 C++ 編譯依賴），單一行程即可同時托管 API 與 React + MUI 後台。
 
@@ -44,7 +44,7 @@
 | --- | :---: | --- | --- | --- |
 | **USB / SSH Push** | 是 | Kindle / Kobo | 固定插電桌邊機、開發除錯；支援即時推圖、前光／色溫與行程切換 | [電子紙裝置指南](./docs/guides/eink-devices.md) |
 | **Server-backed 無線 RTC Pull** | 是 | Kindle / Kobo / 通用網址 | 家有 NAS／樹莓派；純電池深度休眠定時拉圖、夜間長休眠、後台行程即時生效 | [電子紙裝置指南](./docs/guides/eink-devices.md) |
-| **Standalone 無伺服器模式** | **否（僅需 Wi-Fi）** | Kobo（ARMv7） | **零常駐主機**；Rust 單檔本機算圖、免 Key 即可跑、內建防變磚試驗與 30 秒冷開機緩衝 | [Kobo Standalone 指南](./docs/guides/standalone-kobo.md) |
+| **Standalone 無伺服器模式** | **否（僅需 Wi-Fi）** | Kobo / Kindle（ARMv7） | **零常駐主機**；雙品牌共用 Rust 單檔、預設安全常駐（重開即回原廠）、免 Key 即可跑、內建雙端檢測與安全試驗 | [Standalone 指南](./docs/guides/standalone-kobo.md) |
 
 > 想加入其他解析度或新品牌電子紙？支援「免改程式自訂尺寸／純網址」、「2 檔新增內建 Profile」與「實作 `EinkDeviceDriver`」三種擴充層級，步驟見 [電子紙裝置使用與擴充指南](./docs/guides/eink-devices.md#3-如何自行新增裝置描述由淺入深三層級)。
 
@@ -63,10 +63,10 @@ reink-weather/
 │   ├── api/                 # (@weather/api) Hono REST API、node:sqlite、多解析度 PNG 渲染與多品牌裝置控制
 │   └── web/                 # (@weather/web) Vite + React + MUI 後台（預報、地區、行程、來源、電子紙裝置）
 ├── devices/
-│   └── eink-standalone/     # (reink-standalone) Kobo 無伺服器獨立運作 Rust ARMv7 執行檔、繁體字型子集與 udev
+│   └── eink-standalone/     # (reink-standalone) Kobo / Kindle 共用無伺服器 Rust ARMv7 執行檔、繁體字型子集與 udev
 ├── scripts/
 │   ├── kindle.mjs           # Kindle SSH 推圖、定時同步、Kiosk / Restore / Status CLI
-│   └── standalone.mjs       # Kobo Standalone 雙端環境檢測、防變磚試驗／正式佈署與還原 CLI
+│   └── standalone.mjs       # Kobo / Kindle Standalone 雙端環境檢測、安全常駐／試驗佈署與還原 CLI
 ├── docs/                    # 使用指南（docs/guides/）、架構與 ADR 設計文件
 ├── .env.example             # 環境變數設定範本
 └── .nvmrc                   # Node.js 24
@@ -79,7 +79,7 @@ reink-weather/
 ### 環境需求
 
 - **Node.js `>= 24.0.0`**（使用原生 `node:sqlite`，建議搭配 `nvm use`）與 **pnpm `>= 10.0.0`**
-- *（選配，僅自行交叉編譯 Kobo Standalone 執行檔時需要）* **Rust 工具鏈**搭配 `rustup target add armv7-unknown-linux-musleabihf`（使用 `rust-lld`，免 Docker）
+- *（選配，僅自行交叉編譯 Standalone ARMv7 執行檔時需要）* **Rust 工具鏈**搭配 `rustup target add armv7-unknown-linux-musleabihf`（使用 `rust-lld`，免 Docker）
 
 ### 安裝與啟動
 
@@ -113,12 +113,13 @@ pnpm kindle:push
 pnpm kindle:kiosk --push
 pnpm kindle:restore
 
-# Kobo Standalone CLI（預設採防變磚安全試驗模式，詳見 Standalone 指南）
+# Kobo / Kindle Standalone CLI（預設採安全常駐模式，重開即回原廠，詳見 Standalone 指南）
 pnpm standalone:build
 pnpm standalone:preflight -- --host kobo
-pnpm standalone:deploy -- --host kobo --location tw-taipei-daan
-pnpm standalone:status -- --host kobo
-pnpm standalone:restore -- --host kobo
+pnpm standalone:preflight -- --driver kindle --host kindle-usb
+pnpm standalone:deploy -- --driver kindle --host kindle-usb --location tw-taipei-daan
+pnpm standalone:status -- --driver kindle --host kindle-usb
+pnpm standalone:restore -- --driver kindle --host kindle-usb
 ```
 
 ---
@@ -128,7 +129,7 @@ pnpm standalone:restore -- --host kobo
 為保持 README 精簡，各主題之完整操作步驟與參考對照請查閱以下文件：
 
 - **[電子紙裝置使用與擴充指南](./docs/guides/eink-devices.md)**：內建解析度目錄、Kindle / Kobo SSH 與 `FBInk` 事前準備、以及**如何自行新增自訂尺寸／內建 Profile／新品牌驅動**。
-- **[Kobo Standalone 無伺服器獨立運作指南](./docs/guides/standalone-kobo.md)**：免 Docker ARMv7 交叉編譯、雙端環境檢測、防變磚安全試驗模式、正式常駐與安全還原／逃生門完整流程。
+- **[Kobo / Kindle Standalone 無伺服器獨立運作指南](./docs/guides/standalone-kobo.md)**：免 Docker ARMv7 交叉編譯、雙端環境檢測、安全常駐模式、可選安全試驗與安全還原／逃生門完整流程。
 - **[部署指引、環境變數與 API 端點參考](./docs/guides/deployment-and-reference.md)**：單一服務／樹莓派 `rsync` 部署注意事項、完整 `.env` 變數表與全套 REST API 端點清單。
 - **架構與設計紀錄**：[需求定案與 ADR（ADR-001~012）](./docs/00-discussion-draft.md)｜[系統架構設計](./docs/01-architecture-draft.md)｜[Standalone 設計提案](./docs/03-standalone-mode-proposal.md)｜[開發里程碑](./docs/02-roadmap-and-sessions.md)。
 
@@ -136,9 +137,10 @@ pnpm standalone:restore -- --host kobo
 
 ## 未來規劃（Roadmap）
 
-- **`npx reink-weather` / npm 單一套件發佈**：支援免 `git clone`、免安裝 Rust 工具鏈，直接透過 `npx` 或 `npm install -g` 啟動伺服器或一鍵佈署預編譯之 Kobo Standalone 執行檔。
+- **Standalone USB 喚醒行程同步（Schedule Sync）**：插上 USB 自動喚醒後一鍵同步最新預設地區與未來行程至 `schedule.json` 並以 `SIGHUP` 即時熱重載刷屏（硬體鉤子已就緒）。
+- **`npx reink-weather` / npm 單一套件發佈**：支援免 `git clone`、免安裝 Rust 工具鏈，直接透過 `npx` 或 `npm install -g` 啟動伺服器或一鍵佈署預編譯之 Kobo / Kindle Standalone 執行檔。
 - **Docker Image & Compose**：提供含 Node 24 與中文字型的官方容器映像，方便 NAS 與樹莓派 24/7 常駐部署。
-- **更多裝置延伸**：預編譯 GitHub Releases 發布包、Kindle Standalone 延伸支援與 6 吋機選配大字版型（詳見 [開發里程碑](./docs/02-roadmap-and-sessions.md)）。
+- **更多裝置延伸**：預編譯 GitHub Releases 發布包與 6 吋機選配大字版型（詳見 [開發里程碑](./docs/02-roadmap-and-sessions.md)）。
 
 ---
 

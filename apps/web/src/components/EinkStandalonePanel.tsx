@@ -160,7 +160,11 @@ export function EinkStandalonePanel({
   onRefreshDevices,
   onNotify,
 }: EinkStandalonePanelProps) {
-  const [deployMode, setDeployMode] = useState<StandaloneDeployMode>('trial');
+  const canAutostart = device.capabilities.canStandaloneAutostart;
+  const isKindle = device.driver === 'kindle';
+  const platformLabel = isKindle ? 'Kindle' : 'Kobo';
+
+  const [deployMode, setDeployMode] = useState<StandaloneDeployMode>('production');
   const [locationMode, setLocationMode] = useState<LocationPickerMode>(() =>
     device.locationId ? 'taiwan' : 'default',
   );
@@ -191,7 +195,7 @@ export function EinkStandalonePanel({
   const [nightSleepEnabled, setNightSleepEnabled] = useState(device.pullNightSleepEnabled);
   const [nightStartStr, setNightStartStr] = useState(String(device.pullNightStartHour));
   const [nightEndStr, setNightEndStr] = useState(String(device.pullNightEndHour));
-  const [installAutostart, setInstallAutostart] = useState(true);
+  const [installAutostart, setInstallAutostart] = useState(false);
   const [showBootGuardOnStart, setShowBootGuardOnStart] = useState(false);
   const [confirmUntestedProd, setConfirmUntestedProd] = useState(false);
 
@@ -216,6 +220,8 @@ export function EinkStandalonePanel({
     setLastDeploy(null);
     setRemoteState(null);
     setLocalError(null);
+    setInstallAutostart(false);
+    setShowBootGuardOnStart(false);
     setConfirmUntestedProd(false);
   }, [device.id, selectedHost]);
 
@@ -300,7 +306,7 @@ export function EinkStandalonePanel({
         ...effectiveLocationParams,
         includeCwaApiKey,
         ...(explicitCwaKey.trim() ? { cwaApiKey: explicitCwaKey.trim() } : {}),
-        installAutostart: deployMode === 'production' ? installAutostart : false,
+        installAutostart: canAutostart && deployMode === 'production' ? installAutostart : false,
       });
       setPreflight(report);
       if (report.ready) {
@@ -366,8 +372,10 @@ export function EinkStandalonePanel({
         setLocalError('夜間長休眠起訖小時必須為 0–23 之間的整數');
         return;
       }
-      if (!hasPassedTrial && !confirmUntestedProd) {
-        setLocalError('請先勾選「我了解此裝置尚未完成安全試驗，仍要佈署正式模式」，或先切換為安全試驗模式驗證。');
+      if (canAutostart && installAutostart && !hasPassedTrial && !confirmUntestedProd) {
+        setLocalError(
+          '已勾選冷開機自動接管（udev），請先勾選「我了解此裝置尚未跑過安全試驗，仍要啟用冷開機自動接管」，或取消冷開機自啟改用安全常駐模式。',
+        );
         return;
       }
     }
@@ -375,6 +383,8 @@ export function EinkStandalonePanel({
     setLocalError(null);
     onBusyChange(true);
     try {
+      const effectiveInstallAutostart =
+        canAutostart && deployMode === 'production' ? installAutostart : false;
       const result = await deployEinkDeviceStandalone(device.id, {
         host: selectedHost,
         mode: deployMode,
@@ -389,9 +399,9 @@ export function EinkStandalonePanel({
         ...(warmth !== undefined ? { warmth } : {}),
         includeCwaApiKey,
         ...(explicitCwaKey.trim() ? { cwaApiKey: explicitCwaKey.trim() } : {}),
-        installAutostart: deployMode === 'production' ? installAutostart : false,
+        installAutostart: effectiveInstallAutostart,
         startImmediately: true,
-        showBootGuardOnStart,
+        showBootGuardOnStart: canAutostart ? showBootGuardOnStart : false,
         trialMaxCycles: trialCycles,
         trialMaxDurationSeconds: Math.round(trialMinutes * 60),
         trialIntervalSeconds: trialInterval,
@@ -480,7 +490,7 @@ export function EinkStandalonePanel({
                   )}
                 </Stack>
                 <Typography variant="caption" color="text.secondary">
-                  將純 Rust 靜態執行檔與繁體字型寫入 Kobo，拔線、關掉電腦後僅需 Wi-Fi 即可獨立更新天氣並進入 RTC 深度休眠。
+                  將統一純 Rust 靜態執行檔與繁體字型寫入 {platformLabel}，拔線、關掉電腦後僅需 Wi-Fi 即可獨立更新天氣並進入 RTC 深度休眠。
                 </Typography>
               </Box>
             </Stack>
@@ -529,12 +539,25 @@ export function EinkStandalonePanel({
                         : '目前未在背景運行'
                     }
                   />
-                  <Chip
-                    size="small"
-                    color={remoteState.autostartInstalled ? 'warning' : 'default'}
-                    variant="outlined"
-                    label={remoteState.autostartInstalled ? 'udev 開機自啟：已啟用' : 'udev 開機自啟：未啟用'}
-                  />
+                  {canAutostart ? (
+                    <Chip
+                      size="small"
+                      color={remoteState.autostartInstalled ? 'warning' : 'default'}
+                      variant="outlined"
+                      label={
+                        remoteState.autostartInstalled
+                          ? 'udev 開機自啟：已啟用'
+                          : 'udev 開機自啟：未啟用（安全常駐）'
+                      }
+                    />
+                  ) : (
+                    <Chip
+                      size="small"
+                      color="success"
+                      variant="outlined"
+                      label="安全常駐（零改動系統・重開即回原廠）"
+                    />
+                  )}
                   {remoteState.hasConfig && (
                     <Chip
                       size="small"
@@ -605,7 +628,13 @@ export function EinkStandalonePanel({
                   <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
                     <FactCheckIcon color={preflight.ready ? 'success' : 'error'} />
                     <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                      雙端環境檢測報告（{preflight.host} · {preflight.mode === 'trial' ? '安全試驗模式' : '正式常駐模式'}）
+                      雙端環境檢測報告（{preflight.host} ·{' '}
+                      {preflight.mode === 'trial'
+                        ? '安全試驗模式'
+                        : canAutostart && installAutostart
+                          ? '正式常駐（含冷開機自啟）'
+                          : '安全常駐模式'}
+                      ）
                     </Typography>
                   </Stack>
                   <Stack direction="row" spacing={0.75}>
@@ -622,7 +651,7 @@ export function EinkStandalonePanel({
                 <Grid container spacing={1.5}>
                   {[
                     { title: '本機端（Host）', items: hostChecks },
-                    { title: '裝置端（Kobo）', items: deviceChecks },
+                    { title: `裝置端（${platformLabel}）`, items: deviceChecks },
                   ].map((group) => (
                     <Grid key={group.title} size={{ xs: 12, md: 6 }}>
                       <Typography
@@ -685,10 +714,10 @@ export function EinkStandalonePanel({
 
           <Divider />
 
-          {/* Step 1: 防變磚佈署模式選擇 */}
+          {/* Step 1: 佈署模式選擇（安全常駐預設 + 選用安全試驗） */}
           <Stack spacing={1.25}>
             <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-              1. 選擇佈署模式（防變磚安全機制）
+              1. 選擇佈署模式（預設安全常駐・重開即回原廠）
             </Typography>
             <ToggleButtonGroup
               exclusive
@@ -705,38 +734,57 @@ export function EinkStandalonePanel({
                 }
               }}
             >
-              <ToggleButton value="trial">
-                <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
-                  <ScienceIcon fontSize="small" />
-                  <span>安全試驗模式（推薦首次／新機型・必定自動還原）</span>
-                </Stack>
-              </ToggleButton>
               <ToggleButton value="production">
                 <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
                   <RocketLaunchIcon fontSize="small" />
-                  <span>正式常駐模式（安裝冷開機自啟・無限獨立運作）</span>
+                  <span>安全常駐模式（推薦・重開即回原廠）</span>
+                </Stack>
+              </ToggleButton>
+              <ToggleButton value="trial">
+                <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                  <ScienceIcon fontSize="small" />
+                  <span>安全試驗模式（可選・2 輪自動還原驗測）</span>
                 </Stack>
               </ToggleButton>
             </ToggleButtonGroup>
 
             {deployMode === 'trial' ? (
-              <Alert severity="info" icon={<SecurityIcon />}>
+              <Alert severity="info" icon={<ScienceIcon />}>
                 <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                  防變磚安全試驗模式：絕不安裝開機自啟，跑完固定輪數或到期後「必定自動熱恢復原廠介面」
+                  安全試驗模式（快速驗測工具）：絕不安裝開機自啟，跑完固定輪數或到期後「必定自動恢復原廠介面」
                 </Typography>
                 <Typography variant="caption" component="div">
-                  即使在未知 Kobo 機型上遇到 RTC／Wi-Fi／觸控異常，只要重開機即可 100% 回到原廠閱讀器。建議拔掉 USB 測試完整純電池 RTC 深度休眠喚醒，通過後再切換為正式常駐模式。
+                  適合首次驗測純電池 RTC 深度休眠喚醒、Wi-Fi 重連與 FBInk 刷屏，結束後自動寫入{' '}
+                  <code>trial-result.json</code> 並恢復 {platformLabel} 原廠閱讀介面。
+                </Typography>
+              </Alert>
+            ) : !canAutostart ? (
+              <Alert severity="success" icon={<SecurityIcon />}>
+                <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                  安全常駐模式（零改動系統）：長按電源鍵重開機即 100% 回到原廠 Kindle 介面
+                </Typography>
+                <Typography variant="caption" component="div">
+                  執行檔與設定隔離寫入 <code>/var/local/reink-weather</code>（不寫入唯讀 rootfs、不安裝開機自啟）。拔除 USB 後自動進入純電池 RTC 深度休眠長期獨立運作；插上 USB 充電約 10 秒自動喚醒並可透過後台一鍵還原。
+                </Typography>
+              </Alert>
+            ) : !installAutostart ? (
+              <Alert severity="success" icon={<SecurityIcon />}>
+                <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                  安全常駐模式（預設・零變磚風險）：不安裝開機自啟，重開機即 100% 回到原廠 Kobo 介面
+                </Typography>
+                <Typography variant="caption" component="div">
+                  拔線後自動透過 RTC 深度休眠長期獨立運作，插上 USB 充電約 10 秒即自動喚醒並可一鍵還原。若需斷電重開機後仍自動接管，可於下方開啟進階「冷開機自動接管（udev）」。
                 </Typography>
               </Alert>
             ) : (
               <Alert severity={hasPassedTrial ? 'success' : 'warning'}>
                 <Typography variant="body2" sx={{ fontWeight: 600 }}>
                   {hasPassedTrial
-                    ? '此裝置已通過安全試驗，可安心佈署正式常駐模式。'
-                    : '尚未在此裝置偵測到「安全試驗通過」紀錄！'}
+                    ? '已啟用進階冷開機自動接管（此裝置已通過安全試驗）'
+                    : '已勾選冷開機自動接管（udev），但尚未偵測到安全試驗通過紀錄！'}
                 </Typography>
                 <Typography variant="caption" component="div">
-                  正式常駐模式會安裝非侵入式 udev 冷開機自啟（含 30 秒倒數＋長按 3 秒還原鈕與後台／SSH 遠端安全還原）。若為首次佈署或非 Clara 2E 機型，強烈建議先跑一次安全試驗模式。
+                  冷開機自動接管會安裝非侵入式 udev 開機規則（含 30 秒倒數與長按 3 秒還原鈕）。若為首次於此機型啟用開機自啟，強烈建議先切換「安全試驗模式」跑完 2 輪確認穩定，或維持預設安全常駐模式。
                 </Typography>
               </Alert>
             )}
@@ -932,16 +980,18 @@ export function EinkStandalonePanel({
                   )}
                 </Stack>
 
-                <FormControlLabel
-                  control={
-                    <Switch
-                      checked={installAutostart}
-                      disabled={actionBusy}
-                      onChange={(_, checked) => setInstallAutostart(checked)}
-                    />
-                  }
-                  label="安裝非侵入式 udev 冷開機自啟（斷電重開機自動進入 30 秒倒數與長按 3 秒還原緩衝頁）"
-                />
+                {canAutostart && (
+                  <FormControlLabel
+                    control={
+                      <Switch
+                        checked={installAutostart}
+                        disabled={actionBusy}
+                        onChange={(_, checked) => setInstallAutostart(checked)}
+                      />
+                    }
+                    label="進階：啟用冷開機自動接管（udev，斷電重開機自動進入 30 秒倒數與長按 3 秒還原緩衝頁）"
+                  />
+                )}
               </Stack>
             )}
 
@@ -963,26 +1013,32 @@ export function EinkStandalonePanel({
                   fullWidth
                   type="password"
                   label="CWA_API_KEY（留空則自動沿用伺服器 .env 設定）"
-                  helperText="金鑰將存放於 /mnt/onboard/.adds/reink-weather/config.json，執行安全還原或長按退出鈕時會自動抹除。"
+                  helperText={
+                    isKindle
+                      ? '金鑰將隔離存放於 /var/local/reink-weather/config.json（不會出現在 USB 隨身碟 /mnt/us），執行安全還原時會自動抹除。'
+                      : '金鑰將存放於 /mnt/onboard/.adds/reink-weather/config.json，執行安全還原或長按退出鈕時會自動抹除。'
+                  }
                   value={explicitCwaKey}
                   onChange={(e) => setExplicitCwaKey(e.target.value)}
                   disabled={actionBusy}
                 />
               </Collapse>
 
-              <FormControlLabel
-                control={
-                  <Checkbox
-                    size="small"
-                    checked={showBootGuardOnStart}
-                    disabled={actionBusy}
-                    onChange={(_, checked) => setShowBootGuardOnStart(checked)}
-                  />
-                }
-                label="啟動時立即顯示 30 秒防誤觸緩衝頁（方便現場實測長按 3 秒退出鈕與立即進入鈕）"
-              />
+              {canAutostart && (
+                <FormControlLabel
+                  control={
+                    <Checkbox
+                      size="small"
+                      checked={showBootGuardOnStart}
+                      disabled={actionBusy}
+                      onChange={(_, checked) => setShowBootGuardOnStart(checked)}
+                    />
+                  }
+                  label="啟動時立即顯示 30 秒防誤觸緩衝頁（方便現場實測長按 3 秒退出鈕與立即進入鈕）"
+                />
+              )}
 
-              {deployMode === 'production' && !hasPassedTrial && (
+              {canAutostart && deployMode === 'production' && installAutostart && !hasPassedTrial && (
                 <FormControlLabel
                   control={
                     <Checkbox
@@ -995,7 +1051,7 @@ export function EinkStandalonePanel({
                   }
                   label={
                     <Typography variant="body2" color="warning.dark" sx={{ fontWeight: 600 }}>
-                      我了解此裝置尚未跑過安全試驗，仍要直接佈署正式常駐模式
+                      我了解此裝置尚未跑過安全試驗，仍要啟用冷開機自動接管（udev）
                     </Typography>
                   }
                 />
@@ -1005,12 +1061,20 @@ export function EinkStandalonePanel({
 
           {/* 逃生門與實機操作提示 */}
           <Alert severity="info" variant="outlined">
-            <Typography variant="caption" component="div">
-              <strong>安全還原與實機操作說明：</strong>
-              1）冷開機 30 秒緩衝畫面<strong>長按左側退出鈕滿 3 秒</strong>（抗幽靈觸控）；
-              2）無觸控備援：Standalone 停用 <code>nickel</code> 期間插上 USB <strong>不會</strong>自動出現電腦磁碟機，但插上 USB 充電會維持喚醒不進深度休眠——請於插電喚醒或 Wi-Fi 上線時，直接點擊本頁「安全還原並清除金鑰」、執行 <code>pnpm standalone:restore</code>，或經 SSH 建立 <code>/mnt/onboard/.kobo/reink-restore</code> 觸發還原；
-              3）處於 RTC 深度休眠時若需強制重開機，請長按電源鍵直到電源燈停止閃爍，再短按開機進入 30 秒緩衝頁。
-            </Typography>
+            {isKindle ? (
+              <Typography variant="caption" component="div">
+                <strong>Kindle 安全常駐與還原說明：</strong>
+                1）<strong>物理逃生門</strong>：Standalone 絕不修改唯讀系統亦不安裝開機自啟，任何時候長按電源鍵重開機即 100% 回到原廠 Kindle 介面；
+                2）<strong>插線自動喚醒與遠端還原</strong>：純電池深度休眠期間插上 USB 充電約 10 秒將自動喚醒並維持可 SSH（不會進入深度休眠），可直接點擊本頁「安全還原並清除金鑰」或執行 <code>pnpm standalone:restore -- --driver kindle --host {selectedHost}</code>（約 30–60 秒恢復 <code>lab126_gui</code> 並抹除金鑰）。
+              </Typography>
+            ) : (
+              <Typography variant="caption" component="div">
+                <strong>Kobo 安全還原與實機操作說明：</strong>
+                1）<strong>預設安全常駐</strong>：未勾選冷開機自啟時，長按電源鍵重開機即 100% 回到原廠 Kobo 介面；
+                2）<strong>插線喚醒與遠端還原</strong>：Standalone 停用 <code>nickel</code> 期間插上 USB <strong>不會</strong>自動出現電腦磁碟機，但插上 USB 充電約 10 秒將自動喚醒不進深度休眠——可直接點擊本頁「安全還原並清除金鑰」、執行 <code>pnpm standalone:restore</code>，或經 SSH 建立 <code>/mnt/onboard/.kobo/reink-restore</code> 觸發還原；
+                3）若已啟用進階 udev 冷開機自啟，重開機後可於 30 秒緩衝畫面<strong>長按左側退出鈕滿 3 秒</strong>安全還原。
+              </Typography>
+            )}
           </Alert>
 
           {localError && <Alert severity="error">{localError}</Alert>}
@@ -1020,8 +1084,12 @@ export function EinkStandalonePanel({
             <Paper variant="outlined" sx={{ p: 1.75, borderRadius: 2, borderColor: 'success.main' }}>
               <Stack spacing={1}>
                 <Typography variant="subtitle2" color="success.dark" sx={{ fontWeight: 700 }}>
-                  {lastDeploy.mode === 'trial' ? '安全試驗模式佈署完成' : '正式常駐模式佈署完成'}（
-                  {formatTaipeiDateTime(lastDeploy.deployedAt)}）
+                  {lastDeploy.mode === 'trial'
+                    ? '安全試驗模式佈署完成'
+                    : lastDeploy.autostartInstalled
+                      ? '正式常駐模式（含冷開機自啟）佈署完成'
+                      : '安全常駐模式佈署完成'}
+                  （{formatTaipeiDateTime(lastDeploy.deployedAt)}）
                 </Typography>
                 <Stack spacing={0.5}>
                   {lastDeploy.steps.map((step) => (
@@ -1039,12 +1107,20 @@ export function EinkStandalonePanel({
           <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
             <Button
               variant="contained"
-              color={deployMode === 'trial' ? 'primary' : 'warning'}
+              color={
+                deployMode === 'production' && canAutostart && installAutostart
+                  ? 'warning'
+                  : 'primary'
+              }
               startIcon={deployMode === 'trial' ? <ScienceIcon /> : <RocketLaunchIcon />}
               disabled={!controlEnabled || !selectedHost || actionBusy}
               onClick={() => void handleDeploy()}
             >
-              {deployMode === 'trial' ? '一鍵啟動安全試驗（自動還原）' : '一鍵佈署正式 Standalone 模式'}
+              {deployMode === 'trial'
+                ? '一鍵啟動安全試驗（2 輪自動還原）'
+                : canAutostart && installAutostart
+                  ? '一鍵佈署正式 Standalone（含冷開機自啟）'
+                  : '一鍵佈署安全常駐模式（重開即回原廠）'}
             </Button>
             <Button
               variant="outlined"
@@ -1069,7 +1145,9 @@ export function EinkStandalonePanel({
           <Stack spacing={1.5}>
             <DialogContentText>
               將透過 SSH 對 <strong>{device.name}</strong>（{selectedHost}）執行安全還原：
-              停用非侵入式 udev 開機自啟、抹除裝置內儲存的 <code>CWA_API_KEY</code>，並於約 6–18 秒內熱恢復 Kobo 原生閱讀介面與 Wi-Fi。
+              {isKindle
+                ? '停止背景 Standalone 代理程式、抹除裝置內儲存的 CWA_API_KEY，並於約 30–60 秒內恢復 Kindle 原生介面（lab126_gui）與 Wi-Fi。'
+                : '停用非侵入式 udev 開機自啟、抹除裝置內儲存的 CWA_API_KEY，並於約 6–18 秒內熱恢復 Kobo 原生閱讀介面與 Wi-Fi。'}
             </DialogContentText>
             <FormControlLabel
               control={

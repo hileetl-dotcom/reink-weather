@@ -109,7 +109,8 @@ export function getEinkDriverCapabilities(driver: EinkDeviceDriverType): EinkDev
         frontlightMax: 24,
         canWarmth: false,
         canQueryStatus: true,
-        canStandaloneDeploy: false,
+        canStandaloneDeploy: true,
+        canStandaloneAutostart: false,
       };
     case 'kobo':
       return {
@@ -126,6 +127,7 @@ export function getEinkDriverCapabilities(driver: EinkDeviceDriverType): EinkDev
         warmthMax: 10,
         canQueryStatus: true,
         canStandaloneDeploy: true,
+        canStandaloneAutostart: true,
       };
     case 'generic-pull':
       return {
@@ -140,6 +142,7 @@ export function getEinkDriverCapabilities(driver: EinkDeviceDriverType): EinkDev
         canWarmth: false,
         canQueryStatus: false,
         canStandaloneDeploy: false,
+        canStandaloneAutostart: false,
       };
   }
 }

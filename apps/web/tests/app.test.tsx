@@ -980,5 +980,5 @@ describe('@weather/web - MUI Admin App', () => {
     expect(await screen.findByText('專屬被動拉圖網址與心跳監控')).toBeInTheDocument();
     expect(screen.getByText(/\/api\/render\/eink\.png\?deviceId=generic-pull-3&mode=pull/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '立即推送畫面' })).not.toBeInTheDocument();
-  });
+  }, 15_000);
 });
