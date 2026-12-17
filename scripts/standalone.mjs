@@ -2,7 +2,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, '..');
@@ -200,9 +200,9 @@ async function loadWorkspaceModules() {
     throw new Error('找不到編譯產物（apps/api/dist 或 packages/shared/dist），請先執行：pnpm build');
   }
   const [einkMod, dbMod, sharedMod] = await Promise.all([
-    import(einkDist),
-    import(dbDist),
-    import(sharedDist),
+    import(pathToFileURL(einkDist).href),
+    import(pathToFileURL(dbDist).href),
+    import(pathToFileURL(sharedDist).href),
   ]);
   return { einkMod, dbMod, sharedMod };
 }

@@ -669,6 +669,7 @@ fn render_landscape_content(
     offset_minutes: i32,
 ) -> String {
     let w = BASE_LANDSCAPE_WIDTH;
+let right_x: i32 = 1564;
     let h = BASE_LANDSCAPE_HEIGHT;
     let summary = &forecast.summary;
     let segments = &forecast.segments;
@@ -745,14 +746,14 @@ fn render_landscape_content(
     ));
 
     parts.push(format!(
-        r##"<text x="1592" y="96" text-anchor="end" font-family="{font_family}" font-size="38" font-weight="700" fill="#000000">{}</text>"##,
+        r##"<text x="{right_x}" y="96" text-anchor="end" font-family="{font_family}" font-size="38" font-weight="700" fill="#000000">{}</text>"##,
         escape_xml(&date_label)
     ));
     parts.push(format!(
-        r##"<text x="1592" y="132" text-anchor="end" font-family="{font_family}" font-size="24" font-weight="500" fill="#555555">{}</text>"##,
+        r##"<text x="{right_x}" y="132" text-anchor="end" font-family="{font_family}" font-size="24" font-weight="500" fill="#555555">{}</text>"##,
         escape_xml(&time_label)
     ));
-    parts.push(r##"<line x1="56" y1="154" x2="1592" y2="154" stroke="#000000" stroke-width="4"/>"##.to_string());
+    parts.push(r##"<line x1="56" y1="154" x2="{right_x}" y2="154" stroke="#000000" stroke-width="4"/>"##.to_string());
 
     // ===== 2. Hero Left Card =====
     parts.push(
@@ -889,13 +890,13 @@ fn render_landscape_content(
         )
     };
     parts.push(format!(
-        r##"<text x="1592" y="596" text-anchor="end" font-family="{font_family}" font-size="22" font-weight="500" fill="#555555">{}</text>"##,
+        r##"<text x="{right_x}" y="596" text-anchor="end" font-family="{font_family}" font-size="22" font-weight="500" fill="#555555">{}</text>"##,
         escape_xml(&segment_count_label)
     ));
 
     if visible_segments.is_empty() {
         parts.push(
-            r##"<rect x="56" y="618" width="1536" height="512" rx="18" fill="#FAFAFA" stroke="#888888" stroke-width="2" stroke-dasharray="10 8"/>"##
+            r##"<rect x="56" y="618" width="1508" height="512" rx="18" fill="#FAFAFA" stroke="#888888" stroke-width="2" stroke-dasharray="10 8"/>"##
                 .to_string(),
         );
         parts.push(format!(
@@ -904,7 +905,7 @@ fn render_landscape_content(
     } else {
         let col_count = visible_segments.len().max(1);
         let gap = 16.0;
-        let total_width = 1536.0;
+        let total_width = 1508.0;
         let card_w = (total_width - gap * (col_count as f64 - 1.0)) / col_count as f64;
         let card_y = 618.0;
         let card_h = 516.0;
@@ -1128,7 +1129,7 @@ fn render_landscape_content(
         escape_xml(&range_text)
     ));
     parts.push(format!(
-        r##"<text x="1592" y="1184" text-anchor="end" font-family="{font_family}" font-size="21" font-weight="500" fill="#555555">{}</text>"##,
+        r##"<text x="{right_x}" y="1184" text-anchor="end" font-family="{font_family}" font-size="21" font-weight="500" fill="#555555">{}</text>"##,
         escape_xml(&right_footer)
     ));
 
