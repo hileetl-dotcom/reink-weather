@@ -43,3 +43,6 @@ Thumbs.db
 
 # Local development session handoff logs
 docs/handoff/
+
+# Local fonts
+fonts/
