@@ -43,3 +43,5 @@
 - 正常區間：15:00 / 16:00 週期完成，排定下次喚醒 17:01:12+08:00
 - 異常現象：16:32:44–16:33:50 出現密集 RTC_WAKE（rc=0, usb=false）後行程退出，17:00 未推進
 - 清理與重啟：移除 0-byte config.json.tmp；以 --config /var/local/reink-weather/config.json --check-config 驗證通過（新北市蘆洲區），再以 --daemon --log /mnt/us/reink-weather/standalone.log 啟動；隨後 SSH/USB 離線，待 18:30 喚醒視窗驗收。
+
+- 2026-12-18 18:31 驗收結果：畫面與排程正常更新，無密集 RTC_WAKE 重現（日誌：/mnt/us/reink-weather/standalone.log）
