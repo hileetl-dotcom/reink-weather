@@ -34,3 +34,12 @@
 | 日期 | 項目 | 基準時間 -> 更新時間 | 結果 | 備註 |
 | :--- | :--- | :--- | :--- | :--- |
 | 2026-12-18 | 30 分鐘 RTC 自動喚醒更新 | 11:30 -> 11:59 | PASS | 拔線獨立運作，RTC 自動喚醒並刷新畫面 |
+
+- 2026-12-18 13:31-13:49（`192.168.50.109` / MAC `5c-41-5a-70-99-8e`）：`reink-standalone`（PID `15768`）完成 `CYCLE=1 OK`（`80%` 電量、`2587ms`）後進入 1800s 休眠並執行 `lipc wirelessEnable 0` 關閉 Wi-Fi；接上 USB 雖短暫恢復 SSH／日誌，但隨後 `Test-Connection` 持續為 `False`（ARP 曾殘留動態紀錄）。重開機後需手動啟動 daemon，目前待 `2026-12-18T14:01:11+08:00` 下一輪喚醒驗收畫面推進與 `crontab`／自啟狀態。
+- 2026-12-18 14:00（`192.168.50.109`）：將 `/var/local/reink-weather/config.json` 的 `schedule.refreshIntervalSeconds` 由 `1800` 改為 `3600`（已備份 `config.json.bak`），清理殘留 daemon PID `18816`／`21057`／`21529` 後以單一實例 PID `24724` 重啟；`CYCLE=1 OK`（`84%` 電量、`2517ms`）後進入 `3600s` 休眠，下一輪喚醒 `2026-12-18T15:00:46+08:00`，待 `15:00` 驗收畫面推進與 `crontab` 狀態。
+
+## 2026-12-18 16:33 RTC_WAKE 中斷與重啟紀錄
+- 實際日誌路徑：/mnt/us/reink-weather/standalone.log（/var/log/reink-standalone.log 不存在）
+- 正常區間：15:00 / 16:00 週期完成，排定下次喚醒 17:01:12+08:00
+- 異常現象：16:32:44–16:33:50 出現密集 RTC_WAKE（rc=0, usb=false）後行程退出，17:00 未推進
+- 清理與重啟：移除 0-byte config.json.tmp；以 --config /var/local/reink-weather/config.json --check-config 驗證通過（新北市蘆洲區），再以 --daemon --log /mnt/us/reink-weather/standalone.log 啟動；隨後 SSH/USB 離線，待 18:30 喚醒視窗驗收。
