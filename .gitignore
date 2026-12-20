@@ -50,3 +50,5 @@ fonts/
 # Local backups & device config
 *.tar.gz
 config.json
+
+config.baseline.json
