@@ -1,0 +1,6 @@
+[
+  {"name":"Reink Weather","priority":50,"items":[
+    {"name":"Refresh Weather Now","action":"./show-weather.sh","params":"once"},
+    {"name":"Restore Native UI","action":"./show-weather.sh","params":"restore"}
+  ]}
+]
