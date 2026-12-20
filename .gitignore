@@ -46,3 +46,7 @@ docs/handoff/
 
 # Local fonts
 fonts/
+
+# Local backups & device config
+*.tar.gz
+config.json
