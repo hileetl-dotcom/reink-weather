@@ -221,10 +221,65 @@ switch ($Mode) {
         }
 
         Write-Host "[sync-config] Done. Backup kept at $remoteBackup"
-    if ($UpdateBaseline -and -not $DryRun) {
-        $baselineTarget = Join-Path (Split-Path -Parent $LocalConfigFile) "config.baseline.json"
-        Copy-Item -LiteralPath $LocalConfigFile -Destination $baselineTarget -Force
-        Write-Host "[sync-config] Baseline updated: $baselineTarget"
+
+        if ($KeepBackups -gt 0) {
+            $backupDir = Split-Path -Parent (Resolve-Path -LiteralPath $BackupFile).Path
+            Invoke-BackupRotation -BackupDir $backupDir -Filter 'reink-backup_*.tar.gz' -KeepBackups $KeepBackups -DryRun:$DryRun
+        }
+
+        if ($UpdateBaseline -and -not $DryRun) {
+            $baselineTarget = Join-Path (Split-Path -Parent $LocalConfigFile) "config.baseline.json"
+            Copy-Item -LiteralPath $LocalConfigFile -Destination $baselineTarget -Force
+            Write-Host "[sync-config] Baseline updated: $baselineTarget"
+        }
     }
+}
+
+function Invoke-BackupRotation {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$BackupDir,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Filter,
+
+        [Parameter(Mandatory = $true)]
+        [ValidateRange(0, 100)]
+        [int]$KeepBackups,
+
+        [switch]$DryRun
+    )
+
+    if ($KeepBackups -eq 0) {
+        Write-Verbose "KeepBackups is 0; skipping backup rotation."
+        return
+    }
+
+    if (-not (Test-Path -LiteralPath $BackupDir -PathType Container)) {
+        Write-Verbose "Backup directory not found: $BackupDir"
+        return
+    }
+
+    $backups = @(
+        Get-ChildItem -LiteralPath $BackupDir -Filter $Filter -File -ErrorAction Stop |
+            Sort-Object -Property @{ Expression = 'LastWriteTime'; Descending = $true }, @{ Expression = 'Name'; Descending = $true }
+    )
+
+    if ($backups.Count -le $KeepBackups) {
+        Write-Verbose "Backup count ($($backups.Count)) within KeepBackups ($KeepBackups)."
+        return
+    }
+
+    $toRemove = $backups | Select-Object -Skip $KeepBackups
+
+    foreach ($item in $toRemove) {
+        if ($DryRun) {
+            Write-Host "[DryRun] Would remove old backup: $($item.FullName)"
+        }
+        else {
+            Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop
+            Write-Host "Removed old backup: $($item.FullName)"
+        }
     }
 }
