@@ -93,10 +93,6 @@ pnpm start
 
 所有設定皆可透過 `.env` 調整，完整清單與預設值請見 [`.env.example`](../../.env.example)：
 
-| 類別 | 常見變數 | 說明 |
-| --- | --- | --- |
-| **氣象來源** | `CWA_API_KEY`、`CWA_TOWNSHIP_MODE`、`OPEN_METEO_MODEL`、`OPEN_METEO_DRIZZLE_MAX_MM` | CWA 授權碼與預報模式（`3d`/`7d`/`3d+7d`）、Open-Meteo 模型與毛毛雨過濾門檻 |
-| **融合與作息** | `SYNTHESIS_PRIMARY_PROVIDER`、`SYNTHESIS_CONFIDENCE_*`、`SYNTHESIS_TOMORROW_SWITCH_HOUR`、`SYNTHESIS_OVERNIGHT_END_HOUR` | 主錨點、分歧門檻與 `smart_day` 晚間切換（預設 `21`）／深夜排除結束時段（預設 `6`） |
 | 設定類別 | 裝置端變數／設定項 | 用途與說明 | 舊版伺服器變數狀態 |
 | :--- | :--- | :--- | :--- |
 | **氣象來源與快取** | `OPEN_METEO_LAT`、`OPEN_METEO_LON`、`WEATHER_CACHE_PATH`、`WEATHER_CACHE_TTL_SEC` | 裝置端直接向 `open-meteo` 查詢座標預報；逾時或離線時回退讀取本機快取檔 | 取代 `HOST`、`PORT`、`CORS_ORIGIN`、`DATABASE_PATH`、`VITE_API_TARGET` |
@@ -113,7 +109,7 @@ pnpm start
 ### 基礎、預報與行程管理
 
 | 方法 | 路徑 | 說明 |
-| --- | --- | --- |
+| :--- | :--- | :--- | :--- |
 | `GET` | `/api/health` | 服務健康狀態檢查 |
 | `GET` | `/api/locations`、`/api/locations/:countyId/townships` | 查詢台灣 22 縣市與 368 鄉鎮市區目錄 |
 | `GET` / `POST` / `PATCH` / `DELETE` | `/api/default-locations` | 管理預設關注地區與主預設排序 |
@@ -124,7 +120,7 @@ pnpm start
 ### 多解析度電子紙渲染
 
 | 方法 | 路徑 | 說明 |
-| --- | --- | --- |
+| :--- | :--- | :--- | :--- |
 | `GET` | `/api/render/profiles` | 取得系統內建電子紙解析度規格清單 |
 | `GET` | `/api/render/eink.png` | 輸出高對比灰階電子紙 PNG（支援 `deviceId`、`device`、`width`、`height`、`orientation`、`preview`、`hours`、`locationId`、`mode=pull` 遙測與回應標頭） |
 | `GET` | `/api/render/kindle.png` | Kindle Paperwhite 5 專用渲染端點（保留 100% 向下相容） |
@@ -132,7 +128,7 @@ pnpm start
 ### 多品牌電子紙裝置控制（ADR-011）與 Standalone 佈署／行程同步（ADR-012 & ADR-013）
 
 | 方法 | 路徑 | 說明 |
-| --- | --- | --- |
+| :--- | :--- | :--- | :--- |
 | `GET` / `POST` / `PATCH` / `DELETE` | `/api/eink/devices`、`/api/eink/devices/:id` | 多品牌電子紙裝置 CRUD（Kindle / Kobo / 通用純網址） |
 | `GET` / `POST` | `/api/eink/devices/:id/status` | 查詢裝置即時電量、電源、前光、UI 與 `FBInk` 狀態 |
 | `POST` | `/api/eink/devices/:id/{push,kiosk,restore}` | 遠端推圖、切換純顯示 Kiosk 與恢復原生閱讀介面（Kobo 支援熱恢復） |
