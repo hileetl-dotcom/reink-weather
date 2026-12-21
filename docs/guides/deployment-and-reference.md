@@ -48,29 +48,10 @@ npx reink-weather --port 3000 --data-dir ~/.reink-weather
    pnpm install --frozen-lockfile
    cp .env.example .env   # 依目標環境填入 CWA_API_KEY、DATABASE_PATH 等設定
    pnpm build
-   pnpm start
-   ```
-
-2. **方式二：本機目錄維護（取代遠端 `rsync` 同步）**
-   - 直接於裝置端維護執行檔、字型與快取，無需跨主機 `rsync` 推送（若需保留舊版建置產物，僅供歷史對照）：
-     > **本機檔案配置（取代遠端同步）**：Standalone 模式下直接在裝置端維護執行檔與快取，不需 `rsync`、`scp` 或 `ssh` 推送至外部伺服器／主機。
-     >
-     > - **KUAL 擴充腳本目錄**：`/mnt/us/extensions/reink-weather`（依裝置設定對應 `KUAL_EXT_DIR`）
-     > - **靜態執行檔與字型子集**：`${STANDALONE_BINARY_PATH:-/mnt/us/reink/reink-standalone}`、`${STANDALONE_FONTS_DIR:-/mnt/us/reink/fonts}`
-     > - **本機預報快取與排程檔**：`${WEATHER_CACHE_PATH:-/mnt/us/reink/cache/weather.json}`、`/mnt/us/reink/schedule.json`
-   - 接著於目標主機安裝正式環境相依套件並啟動：
-     ```bash
-     cd ~/reink-weather
-     pnpm install --prod --frozen-lockfile
-     pnpm start
-     ```
-
-### 跨機與 Linux 部署注意事項
-
-- **切勿直接複製 `node_modules`**：`@resvg/resvg-js` 依賴對應作業系統與 CPU 架構（如 macOS arm64 vs Raspberry Pi Linux arm64）之原生 binary，請務必於目標主機執行 `pnpm install`。
-- **Linux 中文字型**：Linux / Raspberry Pi OS 預設多不含中文字型，伺服器端渲染電子紙 PNG 前請先安裝系統中文字型（例如 Debian / Raspberry Pi OS：`sudo apt install fonts-noto-cjk`），或於 `.env` 指定 `KINDLE_FONT_PATH`。
-- **資料庫固定路徑**：建議於正式環境 `.env` 將 `DATABASE_PATH` 設為絕對路徑（例如 `/var/lib/reink-weather/weather.sqlite`），避免更新程式或變換啟動目錄時寫入不同資料庫。
-- **常駐背景執行**：可搭配 `systemd`、`pm2` 或 `tmux` 常駐執行 `pnpm start`（支援 `SIGINT` / `SIGTERM` 優雅關閉排程與 SQLite 連線）。
+   > **歷史歸檔（舊版啟動與常駐指令）**：以下 `npx reink-weather`、`pnpm start` 與 `systemd`/`pm2`/`tmux` 常駐方式僅供早期伺服器對照；目前 `reink-weather` 以裝置端 **Standalone**（`lipc` + `open-meteo` + `fbink`）為主，日常更新改由本機執行檔與排程檔維護：
+   >
+   > - 單次更新驗證：`/mnt/us/reink/reink-standalone --once --cache /mnt/us/reink/cache/weather.json`
+   > - 檢視本機快取與排程：`ls -lh /mnt/us/reink/cache/weather.json /mnt/us/reink/schedule.json`
 
 ---
 
