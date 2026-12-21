@@ -97,10 +97,12 @@ pnpm start
 | --- | --- | --- |
 | **氣象來源** | `CWA_API_KEY`、`CWA_TOWNSHIP_MODE`、`OPEN_METEO_MODEL`、`OPEN_METEO_DRIZZLE_MAX_MM` | CWA 授權碼與預報模式（`3d`/`7d`/`3d+7d`）、Open-Meteo 模型與毛毛雨過濾門檻 |
 | **融合與作息** | `SYNTHESIS_PRIMARY_PROVIDER`、`SYNTHESIS_CONFIDENCE_*`、`SYNTHESIS_TOMORROW_SWITCH_HOUR`、`SYNTHESIS_OVERNIGHT_END_HOUR` | 主錨點、分歧門檻與 `smart_day` 晚間切換（預設 `21`）／深夜排除結束時段（預設 `6`） |
-| **服務與資料庫** | `HOST`、`PORT`、`CORS_ORIGIN`、`DATABASE_PATH`、`WEB_DIST_DIR`、`SCHEDULE_EVENT_RETENTION_DAYS`、`VITE_API_TARGET` | API 監聽位址、CORS、SQLite 路徑、內建 Web 靜態檔目錄（預設自動偵測 `apps/web/dist`，`false` 停用）、手動自訂行程保留天數（預設 `7`，`0` 停用）與前端開發代理 |
-| **多品牌電子紙控制** | `EINK_CONTROL_ENABLED`、`EINK_ALLOWED_HOSTS`、`EINK_SSH_CONFIG_PATH`、`EINK_SSH_TIMEOUT_MS` | 全域 SSH 控制開關、選填主機白名單（未設或 `*` 時允許自由輸入並讀取 `~/.ssh/config` 建議）、SSH 逾時 |
-| **Kindle 專用／向下相容** | `KINDLE_CONTROL_ENABLED`、`KINDLE_ALLOWED_HOSTS`、`KINDLE_SSH_HOST`、`KINDLE_FBINK_BIN`、`KINDLE_PULL_REMOTE_DIR`、`KINDLE_FONT_PATH` 等 | 既有 Kindle 環境變數與自訂伺服器端 CJK 字型檔路徑（與 `EINK_*` 100% 向下相容） |
-| **Standalone 佈署（Kobo）** | `KOBO_SSH_HOST`、`STANDALONE_BINARY_PATH`、`STANDALONE_FONTS_DIR`、`STANDALONE_UDEV_DIR` | 預設 Kobo SSH 別名與 ARMv7 靜態執行檔／字型子集／`udev` 範本路徑覆寫 |
+| 設定類別 | 裝置端變數／設定項 | 用途與說明 | 舊版伺服器變數狀態 |
+| :--- | :--- | :--- | :--- |
+| **氣象來源與快取** | `OPEN_METEO_LAT`、`OPEN_METEO_LON`、`WEATHER_CACHE_PATH`、`WEATHER_CACHE_TTL_SEC` | 裝置端直接向 `open-meteo` 查詢座標預報；逾時或離線時回退讀取本機快取檔 | 取代 `HOST`、`PORT`、`CORS_ORIGIN`、`DATABASE_PATH`、`VITE_API_TARGET` |
+| **喚醒與休眠排程** | `WAKE_INTERVAL_SEC`、`LIPC_RTC_CMD`、`WIFI_AUTO_OFF` | 由 `lipc` 設定 RTC 定時喚醒與 Wi-Fi 電源狀態，更新完成後盡快休眠省電 | 取代主機端 cron／背景常駐排程 |
+| **電子墨水渲染** | `FBINK_BIN`、`FBINK_FONT_PATH`、`FBINK_EXTRA_ARGS` | 本機呼叫 `fbink` 載入字型與版面參數，直接繪製灰階畫面 | 取代 `WEB_DIST_DIR` 與伺服器端 CJK 字型管線 |
+| **KUAL／本機目錄** | `KUAL_EXT_DIR`、`STANDALONE_BINARY_PATH`、`STANDALONE_FONTS_DIR` | 指向裝置端擴充腳本、靜態執行檔與字型子集目錄（無需 SSH 遠端推送） | 取代 `EINK_CONTROL_ENABLED`、`EINK_SSH_*`、`KINDLE_SSH_HOST`、`KOBO_SSH_HOST` |
 
 > **安全提醒**：若將 API 部署於非個人區域網路環境，請將 `EINK_CONTROL_ENABLED=false`（與 `KINDLE_CONTROL_ENABLED=false`）關閉遠端 SSH 控制端點，並限制 `CORS_ORIGIN`。
 
