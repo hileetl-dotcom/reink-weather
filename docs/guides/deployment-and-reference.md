@@ -51,18 +51,13 @@ npx reink-weather --port 3000 --data-dir ~/.reink-weather
    pnpm start
    ```
 
-2. **方式二：本機建置後以 `rsync` 同步至目標主機（適合記憶體有限之單板電腦）**
-   - 先於開發機執行 `pnpm build`，再將專案與建置產物（`packages/*/dist`、`apps/*/dist`）同步至目標主機，**務必排除 `node_modules`、`.env` 與 SQLite 資料庫檔**：
-     ```bash
-     rsync -avz --delete \
-       --exclude node_modules \
-       --exclude .git \
-       --exclude .env \
-       --exclude data/ \
-       --exclude '*.sqlite*' \
-       --exclude devices/eink-standalone/target \
-       ./ <user>@<host>:~/reink-weather/
-     ```
+2. **方式二：本機目錄維護（取代遠端 `rsync` 同步）**
+   - 直接於裝置端維護執行檔、字型與快取，無需跨主機 `rsync` 推送（若需保留舊版建置產物，僅供歷史對照）：
+     > **本機檔案配置（取代遠端同步）**：Standalone 模式下直接在裝置端維護執行檔與快取，不需 `rsync`、`scp` 或 `ssh` 推送至外部伺服器／主機。
+     >
+     > - **KUAL 擴充腳本目錄**：`/mnt/us/extensions/reink-weather`（依裝置設定對應 `KUAL_EXT_DIR`）
+     > - **靜態執行檔與字型子集**：`${STANDALONE_BINARY_PATH:-/mnt/us/reink/reink-standalone}`、`${STANDALONE_FONTS_DIR:-/mnt/us/reink/fonts}`
+     > - **本機預報快取與排程檔**：`${WEATHER_CACHE_PATH:-/mnt/us/reink/cache/weather.json}`、`/mnt/us/reink/schedule.json`
    - 接著於目標主機安裝正式環境相依套件並啟動：
      ```bash
      cd ~/reink-weather
