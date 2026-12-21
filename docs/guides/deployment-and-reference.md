@@ -1,3 +1,5 @@
+> **歷史歸檔說明**：本文件保留部分舊版 Node.js 伺服器／SSH 控管紀錄供對照；目前 eink-weather 以 Kindle 端 Standalone（lipc + open-meteo + bink）為主，不需自建後端。
+
 # 部署指引、環境變數與 API 端點參考
 
 本文件彙整 `reink-weather` 的正式環境部署方式、完整 `.env` 環境變數說明，以及 REST API 端點一覽。
