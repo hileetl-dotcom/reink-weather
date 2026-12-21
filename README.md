@@ -222,6 +222,7 @@ pnpm standalone:restore -- --driver kindle --host kindle-usb
 ## License
 
 本專案原始碼以 [MIT License](./LICENSE) 釋出。
+
 ### Local Backup Rotation (`Invoke-BackupRotation`)
 
 Serverless local-only rotation for `reink-pw5-ops.ps1` (direct SSH/SCP to Kindle, no backend server). Keeps the newest `$KeepBackups` local archives by `LastWriteTime` (`0` skips rotation); remote Kindle backup pruning stays separate.
