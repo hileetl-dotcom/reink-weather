@@ -1,3 +1,4 @@
+> **歷史歸檔說明**：本文件記錄舊版 Node.js 後端與 SSH 多裝置控管／佈署細節；目前 `reink-weather` 以裝置端 **Standalone**（`lipc` + `open-meteo` + `fbink`）為主，日常使用不需常駐後端或遠端 SSH 推送。
 # 電子紙裝置使用與擴充指南（Kindle / Kobo / 自訂裝置）
 
 本文件說明 `reink-weather` 如何管理多品牌電子紙顯示器（ADR-011），以及當你想支援新機型或自訂解析度時，**如何自行新增裝置描述與驅動**。

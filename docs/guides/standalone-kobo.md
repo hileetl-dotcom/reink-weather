@@ -1,3 +1,4 @@
+> **歷史歸檔說明**：本文件記錄舊版 Node.js 後端與 SSH 多裝置控管／佈署細節；目前 `reink-weather` 以裝置端 **Standalone**（`lipc` + `open-meteo` + `fbink`）為主，日常使用不需常駐後端或遠端 SSH 推送。
 # Kobo / Kindle Standalone 無伺服器獨立運作指南（ADR-012）
 
 **Standalone 模式**讓除役或閒置的 **Kobo** 與 **Kindle** 閱讀器完全脫離家用主機／樹莓派，**只需連上 Wi-Fi** 即可長期獨立運作：裝置端由**同一支統一靜態編譯的 Rust ARMv7 執行檔**（`devices/eink-standalone`，約 `3.1 MB`）直接抓取氣象預報、執行與伺服器端一致的 ADR-010 背書融合與 `smart_day` 聚焦、透過純 Rust `resvg` 於本機渲染高對比灰階 PNG，再交由 `FBInk` 全刷並進入硬體 RTC 深度休眠。
