@@ -20,3 +20,12 @@
 git status -sb
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-encoding.ps1
 ~~~~
+
+## Standalone 指南與 Runbook
+
+* [Kindle PW4 Standalone Runbook](./docs/kindle-pw4-standalone-runbook.md) — Kindle Paperwhite 4 單機操作與排程實務。
+* [Standalone Mode Proposal](./docs/03-standalone-mode-proposal.md) — 無伺服器獨立運作架構提案。
+* [Standalone Schedule Sync Spec](./docs/04-standalone-schedule-sync-spec.md) — 喚醒排程與同步規格。
+* [Standalone Kobo Guide](./docs/guides/standalone-kobo.md) — Kobo 單機路線說明。
+* [E-Ink Devices Guide](./docs/guides/eink-devices.md) — 電子紙裝置相容性與背景補充。
+* [Deployment and Reference](./docs/guides/deployment-and-reference.md) — 裝置端參考與部署紀錄（留意部分舊章節仍含歷史伺服器脈絡）。
