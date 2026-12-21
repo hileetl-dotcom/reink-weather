@@ -35,21 +35,11 @@ npx reink-weather --port 3000 --data-dir ~/.reink-weather
 
 ### 單一服務模式（從原始碼建置）
 
-執行建置後，透過 `pnpm start` 即可由**單一 Node.js 24 行程**同時提供 `/api/*` REST API 與 `apps/web/dist` MUI 管理後台，無需額外架設 Nginx 或獨立前端伺服器：
+> **歷史歸檔說明**：以下啟動流程已由裝置端 **Standalone**（`lipc` + `open-meteo` + `fbink`）取代；正常使用不需要啟動 Node.js 24 行程、`/api/*` REST API、`apps/web/dist` 管理後台，也不需架設 Nginx、Caddy 或 Docker Compose。
 
-```bash
-# 1. 建置 shared / core / api 與 web 前端靜態檔
-pnpm build
-
-# 2. 啟動 Production 服務（預設監聽 http://0.0.0.0:3000）
-pnpm start
-```
-
-啟動後直接開啟 `http://localhost:3000`（或區網 IP）即可進入管理後台；若希望改由 Nginx / Caddy 等反向代理自行托管前端靜態檔，可於 `.env` 設定 `WEB_DIST_DIR=false` 關閉內建靜態托管。
-
-### Linux／樹莓派部署指引
-
-> 註：以下為標準 Node.js 24 單機部署流程；針對樹莓派之 `systemd` 與 Docker Compose 範本預計於後續版本補齊。
+1. **直接於裝置端執行更新（Kindle / KUAL）**：透過 KUAL 擴充腳本或本機執行檔直接觸發單次抓取與渲染，更新完成後即結束行程，不保留背景常駐服務。
+2. **離線快取與回退**：當裝置端無法連線至 `open-meteo` 時，改由讀取本機快取檔案並呼叫 `fbink` 輸出灰階畫面，無需區網 IP 或反向代理轉址。
+3. **舊版伺服器／反向代理對照（僅供查閱）**：過去若需搭配 Web 後台或外部代理，才會用到 `pnpm start`、`WEB_DIST_DIR=false` 與 `systemd`／Compose 範本；目前僅作歷史紀錄保存，不再作為建議部署方式。
 
 1. **方式一：於目標主機直接建置（最單純）**
    ```bash
